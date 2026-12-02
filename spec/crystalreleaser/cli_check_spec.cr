@@ -19,12 +19,10 @@ describe "crystalreleaser check" do
       builds:
         - id: toy
           target: toy
-          cross:
-            sysroot: /s
           platforms:
-            - os: windows
+            - os: linux
               arch: amd64
-              strategy: cross
+              strategy: docker
       YAML
     Fixture.project(config: config) do |project|
       run = run_cli_in(project.dir, "check")
@@ -32,7 +30,8 @@ describe "crystalreleaser check" do
       run.code.should eq(0)
       run.stderr.should eq(
         "• loading configuration file=.crystalreleaser.yml\n" \
-        "  ⚠ builds[0].platforms[0]: windows/amd64 is accepted but cannot be built yet; it will be skipped\n" \
+        "  ⚠ builds[0].platforms[0]: a docker build in an Alpine image without static: true is linked dynamically " \
+        "against musl, and only runs on a musl system\n" \
         "• configuration is valid\n"
       )
     end

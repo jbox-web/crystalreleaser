@@ -60,8 +60,9 @@ there are only these:
   jobs install `openssl@4`, and require it with `otool` and `cc` in
   `SPEC_REQUIRE_TOOLS`: the darwin libraries check is tried on a binary
   linked to it. A `test_cross`
-  job runs the examples tagged `cross` with zig and an Alpine sysroot: the
-  cross strategy is reached by nothing else. The linux and
+  job runs the examples tagged `cross` with zig and an Alpine sysroot, then
+  those tagged `cross-windows` against an MSYS2 sysroot (packages pinned by
+  version and sha256): the cross strategy is reached by nothing else. The linux and
   macOS test jobs set `SPEC_REQUIRE_TOOLS`, and the linux ones install `rpm`,
   `cpio`, `unzip` and `gnupg`: the specs check the formats written by hand
   with the system tools, sign .rpm packages with gpg, and a missing tool must

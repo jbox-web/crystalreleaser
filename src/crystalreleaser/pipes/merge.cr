@@ -121,13 +121,12 @@ module Crystalreleaser
         end
       end
 
-      # Every (build, platform) of the config must be present, windows aside.
+      # Every (build, platform) of the config must be present.
       private def check_coverage(ctx : Context) : Nil
         present = ctx.artifacts.filter(type: Artifact::Type::Binary).map { |artifact| {artifact.build_id, artifact.os, artifact.arch} }
         missing = [] of String
         ctx.config.builds.each do |build|
           build.platforms.each do |platform|
-            next if platform.os == "windows"
             next if present.includes?({build.id, platform.os, platform.arch})
             missing << "#{build.id} #{platform.os}/#{platform.arch}"
           end

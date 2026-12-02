@@ -269,6 +269,24 @@ describe Crystalreleaser::Pipes::Aqua do
     end
   end
 
+  # A windows archive holds toy.exe and no aliases. aqua looks for <name>.exe
+  # itself on windows (RenameFile, pkg/config/windows_ext.go): the entry
+  # lists the bare name, and the aliases of the other systems, even when the
+  # windows archive comes first.
+  it "lists the bare names and the aliases when a windows tar.gz comes first" do
+    Fixture.project(config: CONFIG + "\narchives:\n  - id: default\n    files: []\n") do |project|
+      ctx = spec_context(project, env: {"AQUA_REGISTRY_TOKEN" => "aqua-secret"})
+      fake_binary(ctx, "windows", "amd64", binary: "toy.exe")
+      fake_binary(ctx, "linux", "amd64", aliases: ["toy-manager"])
+      Crystalreleaser::Pipes::Archive.new.run(ctx)
+      Crystalreleaser::Pipes::Aqua.new.run(ctx)
+
+      package = YAML.parse(File.read(project.path("dist/aqua/registry.yaml")))["packages"][0]
+      package["files"].should eq(YAML.parse("[{name: toy}, {name: toy-manager, src: toy}]"))
+      package["supported_envs"].should eq(YAML.parse("[linux/amd64, windows/amd64]"))
+    end
+  end
+
   # The archive holds the link, but the entry would install a name pointing
   # at nothing aqua extracts.
   it "refuses an alias whose binary is not in the archive" do

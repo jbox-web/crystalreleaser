@@ -17,6 +17,8 @@ module Crystalreleaser
         "x86_64-apple-darwin"    => "x86_64-macos",
         "aarch64-apple-darwin"   => "aarch64-macos",
         "x86_64-portbld-freebsd" => "x86_64-freebsd",
+        "x86_64-windows-gnu"     => "x86_64-windows-gnu",
+        "aarch64-windows-gnu"    => "aarch64-windows-gnu",
       }
 
       def initialize(@host : Host)
@@ -46,10 +48,36 @@ module Crystalreleaser
         main = build.main || raise BuildError.new("#{label(build, platform)}: no main file")
         triple = Builders.triple(platform.os, platform.arch, platform.static?)
         args = ["crystal", "build", main, "--cross-compile", "--target", triple,
-                "-o", Builders.output_path(ctx, build, platform)]
+                "-o", object_path(Builders.output_path(ctx, build, platform), platform)]
         args.concat(build.flags)
         args << "--static" if platform.static?
         args
+      end
+
+      # The environment of the compilation, with a crystal cache of its own.
+      # crystal keeps one cache folder per main file, whatever the target,
+      # and writes the object there before moving it: two platforms of one
+      # build compiled at the same time took each other's object. The cache
+      # is kept outside crystal's own (CRYSTAL_CACHE_DIR, ~/.cache/crystal):
+      # crystal keeps the 10 latest folders there and deletes the others
+      # (CacheDir#cleanup), so a folder of ours would go with the next build
+      # of any other project, possibly in the middle of a release.
+      def compile_env(build : Config::Build, platform : Config::Platform, ctx : Context) : Hash(String, String)
+        env = ctx.build_env(build, platform)
+        base = env["XDG_CACHE_HOME"]?.presence ||
+               env["HOME"]?.presence.try { |dir| File.join(dir, ".cache") } ||
+               Dir.tempdir
+        env["CRYSTAL_CACHE_DIR"] = File.join(base, "crystalreleaser", "crystal", "#{build.id}_#{platform.os}_#{platform.arch}")
+        env
+      end
+
+      # The object file crystal is told to write: <binary>.o, or <name>.obj
+      # for a windows <name>.exe. It is given that path as -o: crystal only
+      # adds the object extension to a path that has none (1.20.3: `-o
+      # out/foo.bar` writes the object to out/foo.bar, `-o toy.exe` to
+      # toy.exe), and keeps one that does as it is.
+      def object_path(output : String, platform : Config::Platform) : String
+        platform.os == "windows" ? "#{output.rchop(".exe")}.obj" : "#{output}.o"
       end
 
       # A library crystal looks up with pkg-config, as it prints it in the
@@ -57,7 +85,9 @@ module Crystalreleaser
       # libraries.
       PKG_CONFIG_LOOKUP = /`[^`]*\|\|\s*printf %s '([^']*)'\s*`/
 
-      # The -l and -L flags of the link command crystal prints.
+      # The -l and -L flags of the link command crystal prints, and the two
+      # a windows program needs to start as Crystal built it: its entry point
+      # (-municode, for wmain) and the size of its main stack.
       #
       # The command is a shell line, and the libraries found through
       # pkg-config are command substitutions in it: each is replaced by its
@@ -73,7 +103,11 @@ module Crystalreleaser
         if unread = line.match(/`[^`]*`?/)
           raise BuildError.new("cannot read the libraries of #{unread[0]} in the link command")
         end
-        Process.parse_arguments_posix(line.strip).select { |arg| arg.starts_with?("-l") || arg.starts_with?("-L") }.uniq!
+        Process.parse_arguments_posix(line.strip).select { |arg| link_flag?(arg) }.uniq!
+      end
+
+      private def self.link_flag?(arg : String) : Bool
+        arg.starts_with?("-l") || arg.starts_with?("-L") || arg == "-municode" || arg.starts_with?("-Wl,--stack,")
       end
 
       # `cc --version`, which tells clang from gcc.
@@ -102,14 +136,14 @@ module Crystalreleaser
           else
             ["#{triple}-gcc", "--sysroot", root]
           end
-        args.concat(["#{output}.o", "-o", output])
+        args.concat([object_path(output, platform), "-o", output])
         args << "-static" if platform.static?
         {"lib", "usr/lib", "usr/local/lib"}.each { |dir| args << "-L#{File.join(root, dir)}" }
-        args.concat(flags.select(&.starts_with?("-l")))
+        args.concat(flags.reject(&.starts_with?("-L")))
         # gcc links libgcc_eh implicitly; zig cc does not, and Crystal's
         # exception handling needs its _Unwind_* symbols. zig builds its own
         # libunwind for the target.
-        args << "-lunwind" if build.cross.linker == "zig" && platform.os == "linux"
+        args << "-lunwind" if build.cross.linker == "zig" && {"linux", "windows"}.includes?(platform.os)
         args.concat(build.cross.link_flags)
       end
 
@@ -128,7 +162,7 @@ module Crystalreleaser
 
         compile = compile_command(build, platform, ctx)
         ctx.logger.debug(compile.join(' '))
-        ok, log = Builders.capture(compile, chdir: ctx.dir, env: env, clear_env: true)
+        ok, log = Builders.capture(compile, chdir: ctx.dir, env: compile_env(build, platform, ctx), clear_env: true)
         raise BuildError.new("#{label(build, platform)}: #{log.strip}") unless ok
 
         flags =
@@ -145,7 +179,7 @@ module Crystalreleaser
         ctx.logger.debug(link.join(' '))
         ok, link_log = Builders.capture(link, chdir: ctx.dir, env: env, clear_env: true)
         raise BuildError.new("#{label(build, platform)}: link failed: #{link_log.strip}") unless ok
-        File.delete?("#{output}.o")
+        File.delete?(object_path(output, platform))
         Path[output]
       end
     end

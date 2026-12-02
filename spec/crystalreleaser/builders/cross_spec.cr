@@ -17,14 +17,63 @@ private CONFIG = <<-YAML
   YAML
 
 describe Crystalreleaser::Builders::Cross do
-  it "compiles an object file for the target triple" do
-    Fixture.project(config: CONFIG) do |project|
+  # crystal only adds the object extension to a -o path that has none
+  # (observed with 1.20.3: `-o out/foo.bar` writes the object to
+  # out/foo.bar, `-o out/foo.bar.o` to out/foo.bar.o): it is given the path
+  # of the object itself, which it keeps as it is.
+  it "compiles to the object file the link reads, for a binary name with a dot as well" do
+    Fixture.project(config: CONFIG.sub("target: toy\n", "target: toy\n    binary: foo.bar\n")) do |project|
       ctx = spec_context(project)
       build = ctx.config.builds.first
-      Crystalreleaser::Builders::Cross.new(ctx.host).compile_command(build, build.platforms.first, ctx).should eq([
+      cross = Crystalreleaser::Builders::Cross.new(ctx.host)
+      dir = File.join(project.dir, "dist", "toy_linux_arm64")
+      cross.compile_command(build, build.platforms.first, ctx).should eq([
         "crystal", "build", "src/toy.cr", "--cross-compile", "--target", "aarch64-linux-musl",
-        "-o", File.join(project.dir, "dist", "toy_linux_arm64", "toy"), "--release", "--static",
+        "-o", File.join(dir, "foo.bar.o"), "--release", "--static",
       ])
+      cross.link_command(build, build.platforms.first, ctx, [] of String)[4, 3]
+        .should eq([File.join(dir, "foo.bar.o"), "-o", File.join(dir, "foo.bar")])
+    end
+  end
+
+  # A windows object is <name>.obj, the .exe being what the link produces.
+  it "compiles a windows object file to <name>.obj and links it into <name>.exe" do
+    config = CONFIG.sub("os: linux", "os: windows").sub("        static: true\n", "").sub("target: toy\n", "target: toy\n    binary: foo.bar\n")
+    Fixture.project(config: config) do |project|
+      ctx = spec_context(project)
+      build = ctx.config.builds.first
+      cross = Crystalreleaser::Builders::Cross.new(ctx.host)
+      dir = File.join(project.dir, "dist", "toy_windows_arm64")
+      cross.compile_command(build, build.platforms.first, ctx).should eq([
+        "crystal", "build", "src/toy.cr", "--cross-compile", "--target", "aarch64-windows-gnu",
+        "-o", File.join(dir, "foo.bar.obj"), "--release",
+      ])
+      cross.link_command(build, build.platforms.first, ctx, [] of String)[4, 3]
+        .should eq([File.join(dir, "foo.bar.obj"), "-o", File.join(dir, "foo.bar.exe")])
+    end
+  end
+
+  # crystal keeps one cache folder per main file, whatever the target, and
+  # writes the object there before moving it: two platforms of one build
+  # compiled at the same time took each other's object (observed with
+  # 1.20.3: the arm64 object moved into the amd64 folder, "machine type
+  # arm64 conflicts with x64"). Each platform compiles in a cache of its own,
+  # outside crystal's: crystal keeps the 10 latest folders of its cache and
+  # deletes the others (CacheDir#cleanup), so a folder of ours there would go
+  # with the next build of any other project.
+  it "gives each platform a crystal cache of its own, outside crystal's" do
+    config = CONFIG.sub("- os: linux\n", "- os: linux\n        arch: amd64\n        strategy: cross\n      - os: linux\n")
+    Fixture.project(config: config) do |project|
+      ctx = spec_context(project, env: {"HOME" => "/home/me"})
+      build = ctx.config.builds.first
+      cross = Crystalreleaser::Builders::Cross.new(ctx.host)
+      build.platforms.map { |platform| cross.compile_env(build, platform, ctx)["CRYSTAL_CACHE_DIR"] }.should eq([
+        "/home/me/.cache/crystalreleaser/crystal/toy_linux_amd64",
+        "/home/me/.cache/crystalreleaser/crystal/toy_linux_arm64",
+      ])
+
+      ctx = spec_context(project, env: {"HOME" => "/home/me", "XDG_CACHE_HOME" => "/xdg", "CRYSTAL_CACHE_DIR" => "/cc"})
+      cross.compile_env(build, build.platforms.first, ctx)["CRYSTAL_CACHE_DIR"].should eq("/xdg/crystalreleaser/crystal/toy_linux_amd64")
     end
   end
 
@@ -47,6 +96,18 @@ describe Crystalreleaser::Builders::Cross do
              "-L/opt/homebrew/Cellar/bdw-gc/8.2.12/lib -lgc -liconv\n"
     Crystalreleaser::Builders::Cross.link_flags(output).should eq([
       "-L/opt/crystal/embedded/lib", "-lz", "-lssl", "-lcrypto", "-L/opt/homebrew/Cellar/bdw-gc/8.2.12/lib", "-lgc", "-liconv",
+    ])
+  end
+
+  # The line Crystal 1.20.3 prints for aarch64-windows-gnu: the entry
+  # point is wmain (-municode) and the main stack is 8 MiB (--stack), both
+  # needed by the program, not only by the machine that built it.
+  it "keeps the entry point and stack size of a windows link command" do
+    output = "cc hello.obj -o hello  -Wl,--stack,0x800000 -L/opt/crystal/embedded/lib -L/opt/homebrew/lib -lgc " \
+             "-municode -lntdll -liconv -ladvapi32 -lshell32 -lole32 -lws2_32 -lkernel32\n"
+    Crystalreleaser::Builders::Cross.link_flags(output).should eq([
+      "-Wl,--stack,0x800000", "-L/opt/crystal/embedded/lib", "-L/opt/homebrew/lib", "-lgc", "-municode",
+      "-lntdll", "-liconv", "-ladvapi32", "-lshell32", "-lole32", "-lws2_32", "-lkernel32",
     ])
   end
 
@@ -79,6 +140,27 @@ describe Crystalreleaser::Builders::Cross do
         "-L/opt/sysroots/linux-arm64/lib", "-L/opt/sysroots/linux-arm64/usr/lib", "-L/opt/sysroots/linux-arm64/usr/local/lib",
         "-lgc", "-lpcre2-8", "-lunwind", "-s",
       ])
+    end
+  end
+
+  # zig cc needs -lunwind on windows too (observed with zig 0.17.1: the
+  # _Unwind_* symbols are undefined without it), and it prefers a library's
+  # .a over its .dll.a: a sysroot holding both still gives a binary that
+  # loads no DLL but Windows' own.
+  it "links a windows .exe with zig, keeping the entry point and the stack size" do
+    config = CONFIG.sub("os: linux", "os: windows").sub("        static: true\n", "")
+    Fixture.project(config: config) do |project|
+      ctx = spec_context(project)
+      build = ctx.config.builds.first
+      dir = File.join(project.dir, "dist", "toy_windows_arm64")
+      Crystalreleaser::Builders::Cross.new(ctx.host)
+        .link_command(build, build.platforms.first, ctx, ["-Wl,--stack,0x800000", "-L/opt/x", "-lgc", "-municode", "-lntdll"])
+        .should eq([
+          "zig", "cc", "-target", "aarch64-windows-gnu",
+          File.join(dir, "toy.obj"), "-o", File.join(dir, "toy.exe"),
+          "-L/opt/sysroots/windows-arm64/lib", "-L/opt/sysroots/windows-arm64/usr/lib", "-L/opt/sysroots/windows-arm64/usr/local/lib",
+          "-Wl,--stack,0x800000", "-lgc", "-municode", "-lntdll", "-lunwind", "-s",
+        ])
     end
   end
 
@@ -125,6 +207,23 @@ describe Crystalreleaser::Builders::Cross do
       path = Crystalreleaser::Builders::Cross.new(ctx.host).build(build, build.platforms.first, ctx)
       description = Crystalreleaser::Builders.describe(path.to_s).should_not be_nil
       Crystalreleaser::Builders.file_warnings(description, "linux", "arm64", static: true).should be_empty
+    end
+  end
+
+  it "cross-compiles a windows .exe with the sysroot in CRYSTALRELEASER_WINDOWS_SYSROOT", tags: "cross-windows" do
+    sysroot = ENV["CRYSTALRELEASER_WINDOWS_SYSROOT"]? ||
+              fail("set CRYSTALRELEASER_WINDOWS_SYSROOT to the lib/ parent of an MSYS2 clangarm64 tree")
+    config = CONFIG.sub("os: linux", "os: windows").sub("        static: true\n", "")
+      .sub("/opt/sysroots/{{ .Os }}-{{ .Arch }}", sysroot).sub("[--release]", "[]")
+    Fixture.project(config: config) do |project|
+      project.write("src/toy.cr", "begin\n  raise \"boom\"\nrescue ex\n  puts ex.message\nend\n")
+      ctx = spec_context(project, Crystalreleaser::Host.current, env: ENV.to_h)
+      build = ctx.config.builds.first
+      path = Crystalreleaser::Builders::Cross.new(ctx.host).build(build, build.platforms.first, ctx)
+      File.basename(path).should eq("toy.exe")
+      description = Crystalreleaser::Builders.describe(path.to_s).should_not be_nil
+      description.should start_with("PE32+ executable")
+      Crystalreleaser::Builders.file_warnings(description, "windows", "arm64", static: false).should be_empty
     end
   end
 

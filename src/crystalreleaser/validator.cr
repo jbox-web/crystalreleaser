@@ -10,7 +10,7 @@ module Crystalreleaser
   class Validator
     record Result, errors : Array(String), warnings : Array(String)
 
-    PLATFORMS  = %w[linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 freebsd/amd64]
+    PLATFORMS  = %w[linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 freebsd/amd64 windows/amd64 windows/arm64]
     STRATEGIES = %w[docker cross native]
     SYSTEMS    = %w[linux darwin freebsd windows]
     LINKERS    = %w[zig cc]
@@ -171,6 +171,10 @@ module Crystalreleaser
           end
           taken[name.downcase] ||= where
         end
+        # Symbolic links, which a windows archive cannot hold.
+        if !build.aliases.empty? && build.platforms.any? { |platform| platform.os == "windows" }
+          @warnings << "builds[#{index}].aliases: not shipped on windows, whose archives hold no symbolic links"
+        end
       end
     end
 
@@ -297,6 +301,7 @@ module Crystalreleaser
         end
         needs_sysroot ||= platform.strategy == "cross"
         check_platform(platform, where, couple)
+        check_windows_linker(build, platform, where)
         # The base of an image built from a Dockerfile is not known before.
         if platform.strategy == "docker" && !platform.static? && build.docker.dockerfile.nil? &&
            (build.docker.image.nil? || build.docker.image.to_s.includes?("alpine"))
@@ -309,24 +314,31 @@ module Crystalreleaser
       end
     end
 
+    # Only zig has linked a windows binary from linux and macOS here: clang
+    # would want a mingw sysroot and lld, gcc a mingw cross gcc.
+    private def check_windows_linker(build : Config::Build, platform : Config::Platform, where : String) : Nil
+      return unless platform.os == "windows" && platform.strategy == "cross" && build.cross.linker != "zig"
+      @errors << "#{where}: windows binaries are linked with cross.linker: zig only"
+    end
+
+    # crystalreleaser runs on linux and macOS: a windows binary is always
+    # built for another system, so only by the cross strategy. zig links the
+    # sysroot's .a already, and a windows program always loads the system
+    # DLLs: there is no static: true to ask for.
     private def check_platform(platform : Config::Platform, where : String, couple : String) : Nil
-      if skipped?(platform)
-        @warnings << "#{where}: #{couple} is accepted but cannot be built yet; it will be skipped"
-      elsif !PLATFORMS.includes?(couple)
+      if !PLATFORMS.includes?(couple)
         @errors << "#{where}: unsupported platform #{couple} (supported: #{PLATFORMS.join(", ")})"
       elsif platform.strategy == "docker" && platform.os != "linux"
         @errors << "#{where}: the docker strategy only builds linux binaries"
+      elsif platform.os == "windows" && platform.strategy != "cross"
+        @errors << "#{where}: windows binaries are built with the cross strategy only"
       elsif platform.static? && platform.os == "darwin"
         @errors << "#{where}: static linking is not supported on darwin"
+      elsif platform.static? && platform.os == "windows"
+        @errors << "#{where}: static linking is not supported on windows (the binary links the sysroot's .a libraries already)"
       elsif platform.strategy == "native"
         check_native(platform, where, couple)
       end
-    end
-
-    # A platform accepted in the configuration but never built: nothing of it
-    # reaches an archive or a package.
-    private def skipped?(platform : Config::Platform) : Bool
-      platform.os == "windows"
     end
 
     private def check_native(platform : Config::Platform, where : String, couple : String) : Nil
@@ -359,13 +371,14 @@ module Crystalreleaser
     end
 
     # Symbolic links go in tar.gz only: refused here, not after the builds,
-    # for every format a platform of the build would be archived in. A
-    # skipped platform is never archived, so its format does not count.
+    # for every format a platform of the build would be archived in. Windows
+    # gets no aliases (warned about in check_aliases), so its format does not
+    # count.
     private def check_archive_aliases(archive : Config::Archive, field : String) : Nil
       archive.builds.each do |id|
         build = @config.builds.find { |candidate| candidate.id == id }
         next if build.nil? || build.aliases.empty?
-        formats = build.platforms.reject { |platform| skipped?(platform) }.flat_map do |platform|
+        formats = build.platforms.reject { |platform| platform.os == "windows" }.flat_map do |platform|
           archive.format_overrides.find { |override| override.os == platform.os }.try(&.formats) || archive.formats
         end
         @errors << "#{field}: aliases are only written to tar.gz (build #{build.id})" unless formats.all?("tar.gz")

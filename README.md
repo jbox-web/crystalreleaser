@@ -102,7 +102,7 @@ appear on its command line.
 |---|---|---|---|
 | `native` | `crystal build` on the host | the host's own os/arch | Skipped (with a warning) on any other host. `static: true` needs a musl host (Alpine): glibc cannot be linked statically, and macOS has no static linking at all. On darwin, `static_libs` links the libraries of Homebrew formulas statically, and the build fails when the binary still depends on a library macOS does not ship (see below). |
 | `docker` | `crystal build` in a Crystal image, with `--static` when the platform says `static: true`: by default an image built on Alpine with Alpine's own Crystal (see below), or the project's Dockerfile, or a given image | linux/amd64, linux/arm64 | In an Alpine image, set `static: true`: a dynamic musl binary runs on no glibc distribution (`check` warns about it). Needs docker; the other architecture runs under QEMU and needs binfmt (`docker run --privileged --rm tonistiigi/binfmt --install arm64`). Emulated builds run one at a time. |
-| `cross` | `crystal build --cross-compile`, then `zig cc` against a sysroot (or, with `linker: cc`, `cc --target` when `cc` is clang and `<triple>-gcc` when it is gcc) | any target with a sysroot | The sysroot must hold the target's static libraries (libgc, pcre2, libyaml, openssl...). crystalreleaser does not provide it; it fails if it is missing. |
+| `cross` | `crystal build --cross-compile`, then `zig cc` against a sysroot (or, with `linker: cc`, `cc --target` when `cc` is clang and `<triple>-gcc` when it is gcc) | any target with a sysroot, and the only one for windows/amd64 and windows/arm64 | The sysroot must hold the target's static libraries (libgc, pcre2, libyaml, openssl...). crystalreleaser does not provide it; it fails if it is missing. Windows is linked with zig only (see below). |
 
 A musl sysroot for linux/arm64 can be taken from Alpine (verified with zig
 0.17.1, crystal 1.20.3, from a macOS arm64 host):
@@ -115,9 +115,43 @@ docker run --rm --platform linux/arm64 -v "$PWD/sysroot:/out" alpine:3 sh -c '
 ```
 
 With zig, the sysroot is passed as `-L` folders only (zig would prefix even
-absolute paths with `--sysroot`), and `-lunwind` is added for linux targets:
-`zig cc` does not link the `libgcc_eh` gcc brings implicitly, which Crystal's
-exceptions need.
+absolute paths with `--sysroot`), and `-lunwind` is added for linux and
+windows targets: `zig cc` does not link the `libgcc_eh` gcc brings
+implicitly, which Crystal's exceptions need.
+
+Windows binaries target the MinGW ABI (`x86_64-windows-gnu`,
+`aarch64-windows-gnu`), the one zig links from linux and macOS: the msvc one
+needs Microsoft's SDK. They are built with the `cross` strategy and
+`linker: zig` only, and `check` refuses anything else. The binary is named
+`<binary>.exe`, in its folder of `dist/`, in its archives and as a `binary`
+asset (`{{ .Binary }}` stays the bare name). `static: true` is refused: zig
+links the `.a` of the sysroot rather than the import libraries next to them,
+and a windows program always loads the system DLLs. Aliases are left out of
+windows, whose archives hold no symbolic links, and `check` warns about it.
+
+A sysroot for windows/arm64 can be taken from the `clangarm64` packages of
+MSYS2 (`clang64` and `x86_64` for windows/amd64); verified with zig 0.17.1
+and crystal 1.20.3 from a macOS arm64 host, the binaries run on Windows 11
+arm64, the amd64 one through its x64 emulation:
+
+```sh
+mkdir windows-sysroot && cd windows-sysroot
+for package in gc-8.2.12-1 libiconv-1.19.1-1 pcre2-10.49-2; do
+  curl -fsSLO "https://repo.msys2.org/mingw/clangarm64/mingw-w64-clang-aarch64-$package-any.pkg.tar.zst"
+  tar --zstd -xf "mingw-w64-clang-aarch64-$package-any.pkg.tar.zst"
+done
+# cross.sysroot: $PWD/clangarm64
+```
+
+The Crystal of the macOS package (1.20.3 and 1.22.3 checked) cannot
+cross-compile for windows, nor for linux a program that uses OpenSSL: the
+symbolic links of its `src/lib_c` point at folders that do not exist
+(`crystal-1.20.3-186_64-windows-msvc` instead of `x86_64-windows-msvc`,
+`crystal-1.20.3-1./../linux` instead of `../linux`), and the build stops on
+`can't find file 'c/stdio'` or `'c/linux/tls'`. The Linux package is sound.
+On a Mac, point `CRYSTAL_PATH` at a sound copy of the same version's `src`,
+for instance the `share/crystal/src` of its windows package:
+`CRYSTAL_PATH=lib:/path/to/crystal-windows/share/crystal/src`.
 
 A darwin binary may only depend on the libraries every Mac has, under
 `/usr/lib` and `/System/Library`: after each darwin build, `otool -L` lists
@@ -371,8 +405,8 @@ aqua:
 
 `crystalreleaser check` validates all of it statically: unknown and repeated
 keys, unique ids, references between sections, os/arch couples (linux/amd64,
-linux/arm64, darwin/amd64, darwin/arm64, freebsd/amd64; windows is accepted
-but not built yet), a static native build on a host that cannot link it,
+linux/arm64, darwin/amd64, darwin/arm64, freebsd/amd64, windows/amd64,
+windows/arm64), a static native build on a host that cannot link it,
 `dist`, the install paths of packages (absolute, without `..`), regular
 expressions, and the variables each template uses.
 
@@ -559,6 +593,9 @@ mise dev:spec -- --tag docker           # only the docker-tagged examples
 # only the cross-compilation examples: zig, and the sysroot built above
 MISE_ZIG_VERSION=0.17.1 CRYSTALRELEASER_SYSROOT=$PWD/sysroot mise dev:spec -- --tag cross
 CRYSTALRELEASER_SYSROOT=... mise dev:spec -- --tag cross
+# only the windows cross-compilation examples: the MSYS2 sysroot built above
+# (and, on a Mac, CRYSTAL_PATH as said above)
+MISE_ZIG_VERSION=0.17.1 CRYSTALRELEASER_WINDOWS_SYSROOT=$PWD/windows-sysroot/clangarm64 mise dev:spec -- --tag cross-windows
 mise dev:ameba && mise dev:format-check
 ```
 

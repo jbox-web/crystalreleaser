@@ -58,11 +58,11 @@ module Crystalreleaser
           "Os"     => os,
           "Arch"   => arch,
           "Target" => binaries.first.extra["target"]? || "",
-          "Binary" => binaries.first.name,
+          "Binary" => program_name(binaries.first.name, os),
         })
         base = ctx.render(archive.name_template, "archives[#{index}].name_template", vars)
         bare = format == "binary"
-        file_name = ctx.file_name(bare ? base : "#{base}.#{format}", "archives[#{index}].name_template")
+        file_name = ctx.file_name(bare ? bare_asset(base, os) : "#{base}.#{format}", "archives[#{index}].name_template")
         unless names.add?(file_name)
           raise PackageError.new("archives[#{index}]: two archives would be named #{file_name}; " \
                                  "add .Os and .Arch to name_template")
@@ -86,6 +86,17 @@ module Crystalreleaser
         extra["aliases"] = links.map { |(name, target)| "#{name}=#{target}" }.join(',') unless links.empty?
         ctx.artifacts.add(Artifact.new(Artifact::Type::Archive, file_name, ctx.relative(path),
           os: os, arch: arch, size: File.size(path), extra: extra))
+      end
+
+      # The bare name on every system: a windows binary is recorded with its
+      # .exe, which is the member name, not the program's name.
+      private def program_name(binary : String, os : String) : String
+        os == "windows" ? binary.rchop(".exe") : binary
+      end
+
+      # Windows only runs a downloaded binary whose name ends with .exe.
+      private def bare_asset(base : String, os : String) : String
+        os == "windows" ? "#{base}.exe" : base
       end
 
       # {alias, binary} for every alias the builds of this platform declared,

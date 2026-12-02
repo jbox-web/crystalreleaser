@@ -4,13 +4,15 @@ describe Crystalreleaser::Builders do
   describe ".triple" do
     it "maps every supported platform to its LLVM triple" do
       {
-        {"linux", "amd64", true}   => "x86_64-linux-musl",
-        {"linux", "amd64", false}  => "x86_64-linux-gnu",
-        {"linux", "arm64", true}   => "aarch64-linux-musl",
-        {"linux", "arm64", false}  => "aarch64-linux-gnu",
-        {"darwin", "amd64", false} => "x86_64-apple-darwin",
-        {"darwin", "arm64", false} => "aarch64-apple-darwin",
-        {"freebsd", "amd64", true} => "x86_64-portbld-freebsd",
+        {"linux", "amd64", true}    => "x86_64-linux-musl",
+        {"linux", "amd64", false}   => "x86_64-linux-gnu",
+        {"linux", "arm64", true}    => "aarch64-linux-musl",
+        {"linux", "arm64", false}   => "aarch64-linux-gnu",
+        {"darwin", "amd64", false}  => "x86_64-apple-darwin",
+        {"darwin", "arm64", false}  => "aarch64-apple-darwin",
+        {"freebsd", "amd64", true}  => "x86_64-portbld-freebsd",
+        {"windows", "amd64", false} => "x86_64-windows-gnu",
+        {"windows", "arm64", false} => "aarch64-windows-gnu",
       }.each do |(os, arch, static), triple|
         Crystalreleaser::Builders.triple(os, arch, static).should eq(triple)
       end
@@ -20,6 +22,16 @@ describe Crystalreleaser::Builders do
       expect_raises(Crystalreleaser::BuildError, "no target triple for plan9/amd64") do
         Crystalreleaser::Builders.triple("plan9", "amd64", false)
       end
+    end
+  end
+
+  describe ".binary_name" do
+    it "adds .exe on windows only, where it is what makes a file a program" do
+      Crystalreleaser::Builders.binary_name("toy", "windows").should eq("toy.exe")
+      Crystalreleaser::Builders.binary_name("toy.exe", "windows").should eq("toy.exe")
+      Crystalreleaser::Builders.binary_name("toy.EXE", "windows").should eq("toy.EXE")
+      Crystalreleaser::Builders.binary_name("toy", "linux").should eq("toy")
+      Crystalreleaser::Builders.binary_name("toy", "darwin").should eq("toy")
     end
   end
 
@@ -39,6 +51,15 @@ describe Crystalreleaser::Builders do
     it "accepts Mach-O binaries of both architectures" do
       Crystalreleaser::Builders.file_warnings("Mach-O 64-bit executable arm64", "darwin", "arm64", static: false).should be_empty
       Crystalreleaser::Builders.file_warnings("Mach-O 64-bit executable x86_64", "darwin", "amd64", static: false).should be_empty
+    end
+
+    # What `file` 5.41 says of the binaries zig links for both windows
+    # targets: the arm64 one is "Aarch64", capitalized.
+    it "accepts PE binaries of both architectures" do
+      Crystalreleaser::Builders.file_warnings("PE32+ executable (console) Aarch64, for MS Windows", "windows", "arm64", static: false)
+        .should be_empty
+      Crystalreleaser::Builders.file_warnings("PE32+ executable (console) x86-64, for MS Windows", "windows", "amd64", static: false)
+        .should be_empty
     end
 
     it "warns about a wrong architecture" do

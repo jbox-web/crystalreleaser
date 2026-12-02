@@ -53,9 +53,9 @@ module Crystalreleaser
         unless templates.size == 1
           raise PackageError.new("aqua: the archive names do not follow one template: #{templates.join(", ")}")
         end
-        first = archives.first
+        first = reference_archive(archives)
         wrap = first.extra["wrap"]?.presence.try { |dir| aqua_template(dir, version, first.os, first.arch) }
-        binaries = (first.extra["binaries"]? || "").split(',').reject(&.empty?)
+        binaries = binary_names(first)
         aliases = (first.extra["aliases"]? || "").split(',').reject(&.empty?).map(&.partition('='))
         # Each alias is listed under its binary: one whose binary is not in
         # the archive would be dropped from the entry without a word.
@@ -101,6 +101,19 @@ module Crystalreleaser
             io << "      algorithm: sha256\n"
           end
         end
+      end
+
+      # A windows archive holds <name>.exe and no aliases: the entry is read
+      # from another system's archive when there is one.
+      private def reference_archive(archives : Array(Artifact)) : Artifact
+        archives.find { |archive| archive.os != "windows" } || archives.first
+      end
+
+      # The binaries of `archive`, by their bare names: aqua looks for
+      # <name>.exe itself on windows.
+      private def binary_names(archive : Artifact) : Array(String)
+        names = (archive.extra["binaries"]? || "").split(',').reject(&.empty?)
+        archive.os == "windows" ? names.map(&.rchop(".exe")) : names
       end
 
       # Every entry of aqua's own registry starts with it: editors validate

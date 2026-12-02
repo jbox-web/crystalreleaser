@@ -117,6 +117,29 @@ describe Crystalreleaser::Pipes::Archive do
     end
   end
 
+  # The build pipe records a windows binary as toy.exe: that is the member
+  # name. The .Binary of a name template stays the bare name, as on the
+  # other systems.
+  it "archives a windows binary under its .exe name, with .Binary still the bare name" do
+    config = <<-YAML
+      archives:
+        - id: default
+          files: []
+          name_template: "{{ .Binary }}_{{ .Os }}_{{ .Arch }}"
+          format_overrides:
+            - os: windows
+              formats: [zip]
+      YAML
+    Fixture.project do |project|
+      archive(project, config) { |context| fake_binary(context, "windows", "amd64", binary: "toy.exe") }
+
+      Compress::Zip::File.open(project.path("dist/toy_windows_amd64.zip")) do |zip|
+        zip.entries.map(&.filename).should eq(["toy.exe"])
+        zip["toy.exe"].open(&.gets_to_end).should eq("toy.exe for windows/amd64")
+      end
+    end
+  end
+
   it "keeps the executable bit and the commit time in a zip, directories included" do
     config = "archives:\n  - id: default\n    formats: [zip]\n    wrap_in_directory: true\n    files: []\n"
     Fixture.project do |project|
@@ -259,6 +282,16 @@ describe Crystalreleaser::Pipes::Archive do
         File.read(project.path("dist/toy-linux-amd64")).should eq("toy for linux/amd64")
         File.info(project.path("dist/toy-linux-amd64")).permissions.value.should eq(0o755)
         archives.first.size.should eq(19)
+      end
+    end
+
+    # Without its .exe, Windows does not run the file it downloaded.
+    it "names a windows binary with .exe" do
+      Fixture.project do |project|
+        ctx = archive(project, config) { |context| fake_binary(context, "windows", "arm64", binary: "toy.exe") }
+        ctx.artifacts.filter(type: Crystalreleaser::Artifact::Type::Archive).map { |artifact| {artifact.name, artifact.path} }
+          .should eq([{"toy-windows-arm64.exe", "dist/toy-windows-arm64.exe"}])
+        File.read(project.path("dist/toy-windows-arm64.exe")).should eq("toy.exe for windows/arm64")
       end
     end
 

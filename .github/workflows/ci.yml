@@ -134,7 +134,8 @@ jobs:
   # --cross-compile` for linux/arm64, then `zig cc` against a musl sysroot
   # taken from Alpine (the recipe of the README). One of the two examples
   # links OpenSSL, whose libraries crystal prints as pkg-config lookups: the
-  # link line the builder has to read for real.
+  # link line the builder has to read for real. Then the same for a
+  # windows/arm64 .exe, against MSYS2's static libraries.
   test_cross:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -175,6 +176,28 @@ jobs:
 
       - name: Run the cross-compilation examples
         run: mise dev:spec -- --tag cross
+
+      # The static libraries of a windows/arm64 build, from MSYS2's clangarm64
+      # packages (the recipe of the README), pinned to a version and to the
+      # sha256 of the file served when they were chosen. From repo.msys2.org
+      # itself, which still served gc 8.2.8-1 (2024-09) two years and three
+      # versions later: mirror.msys2.org redirects to a third-party mirror.
+      - name: Build a windows/arm64 sysroot
+        run: |
+          echo "CRYSTALRELEASER_WINDOWS_SYSROOT=$RUNNER_TEMP/windows-sysroot/clangarm64" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/windows-sysroot" && cd "$RUNNER_TEMP/windows-sysroot"
+          while read -r sha package; do
+            curl -fsSL -o "$package" "https://repo.msys2.org/mingw/clangarm64/$package"
+            echo "$sha  $package" | sha256sum -c -
+            tar --zstd -xf "$package"
+          done <<'EOF'
+          211acd25eecd3401abc73a9c5a8e3b6d0be9e8b1e7549259caed83d9e16a8169 mingw-w64-clang-aarch64-gc-8.2.12-1-any.pkg.tar.zst
+          71091b7681d3e94820422793a8c23b612d52b1a858615d95acbb389cd3dd7206 mingw-w64-clang-aarch64-libiconv-1.19.1-1-any.pkg.tar.zst
+          aaf8c4ade10e86f702cf3e5844363826ebb4c548bef83529b40053cbc119c6c1 mingw-w64-clang-aarch64-pcre2-10.49-2-any.pkg.tar.zst
+          EOF
+
+      - name: Run the windows cross-compilation examples
+        run: mise dev:spec -- --tag cross-windows
 
   test_linux_amd64:
     runs-on: ubuntu-24.04

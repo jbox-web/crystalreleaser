@@ -9,7 +9,8 @@ module Crystalreleaser
   # The three ways of producing a binary: native, docker, cross.
   module Builders
     # LLVM target triples. Linux is musl when static (the only libc Crystal
-    # links statically), glibc otherwise.
+    # links statically), glibc otherwise. Windows is the MinGW ABI (gnu), the
+    # one zig links from another system: msvc needs Microsoft's SDK.
     def self.triple(os : String, arch : String, static : Bool) : String
       case {os, arch}
       when {"linux", "amd64"}   then static ? "x86_64-linux-musl" : "x86_64-linux-gnu"
@@ -17,15 +18,23 @@ module Crystalreleaser
       when {"darwin", "amd64"}  then "x86_64-apple-darwin"
       when {"darwin", "arm64"}  then "aarch64-apple-darwin"
       when {"freebsd", "amd64"} then "x86_64-portbld-freebsd"
+      when {"windows", "amd64"} then "x86_64-windows-gnu"
+      when {"windows", "arm64"} then "aarch64-windows-gnu"
       else                           raise BuildError.new("no target triple for #{os}/#{arch}")
       end
     end
 
+    # The file name of a build's binary on `os`: Windows only runs a file
+    # whose name ends with .exe, which a `binary:` may already say.
+    def self.binary_name(binary : String, os : String) : String
+      os == "windows" && !binary.downcase.ends_with?(".exe") ? "#{binary}.exe" : binary
+    end
+
     # The words `file` uses for each architecture: ELF says x86-64/aarch64,
-    # Mach-O says x86_64/arm64.
+    # Mach-O says x86_64/arm64, PE says x86-64/Aarch64.
     ARCH_MARKERS = {
       "amd64" => {"x86-64", "x86_64"},
-      "arm64" => {"aarch64", "arm64"},
+      "arm64" => {"aarch64", "arm64", "Aarch64"},
     }
 
     # Checks the description `file -b` gives of a binary against what was
@@ -88,10 +97,11 @@ module Crystalreleaser
     # and merged as one folder.
     def self.output_path(ctx : Context, build : Config::Build, platform : Config::Platform) : String
       leaf = "#{build.id}_#{platform.os}_#{platform.arch}"
+      binary = binary_name(build.binary, platform.os)
       if ctx.options.split?
-        ctx.dist_path("#{platform.os}_#{platform.arch}", leaf, build.binary)
+        ctx.dist_path("#{platform.os}_#{platform.arch}", leaf, binary)
       else
-        ctx.dist_path(leaf, build.binary)
+        ctx.dist_path(leaf, binary)
       end
     end
 

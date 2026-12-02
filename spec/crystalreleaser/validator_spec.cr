@@ -402,14 +402,16 @@ describe Crystalreleaser::Validator do
       ])
     end
 
-    # windows is warned about and skipped: nothing of it is ever archived.
-    it "ignores the archive format of a platform that is not built" do
+    # Aliases are symbolic links, which windows archives do not carry: they
+    # are left out there, so the windows format does not count.
+    it "leaves the aliases out of windows, whatever its archive format" do
       config = "builds:\n  - id: donico\n    target: toy\n    aliases: [donico-manager]\n" \
-               "    platforms:\n      - os: linux\n        arch: amd64\n      - os: windows\n        arch: amd64\n" \
+               "    cross:\n      sysroot: /s\n" \
+               "    platforms:\n      - os: linux\n        arch: amd64\n      - os: windows\n        arch: amd64\n        strategy: cross\n" \
                "archives:\n  - id: a\n    format_overrides:\n      - os: windows\n        formats: [zip]\n"
       result = validate(config)
       result.errors.should be_empty
-      result.warnings.should eq(["builds[0].platforms[1]: windows/amd64 is accepted but cannot be built yet; it will be skipped"])
+      result.warnings.should eq(["builds[0].aliases: not shipped on windows, whose archives hold no symbolic links"])
     end
 
     it "refuses a build with aliases archived as zip or binary, before anything is built" do
@@ -575,14 +577,39 @@ describe Crystalreleaser::Validator do
     it "rejects an unsupported os/arch couple" do
       errors(build_with("      - os: solaris\n        arch: amd64\n")).should eq([
         "builds[0].platforms[0]: unsupported platform solaris/amd64 " \
-        "(supported: linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, freebsd/amd64)",
+        "(supported: linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, freebsd/amd64, windows/amd64, windows/arm64)",
       ])
     end
 
-    it "accepts windows with a warning" do
-      result = validate(build_with("      - os: windows\n        arch: amd64\n        strategy: cross\n", "    cross:\n      sysroot: /s\n"))
+    it "accepts windows on both architectures, cross-compiled and linked with zig" do
+      result = validate(build_with("      - os: windows\n        arch: amd64\n        strategy: cross\n" \
+                                   "      - os: windows\n        arch: arm64\n        strategy: cross\n", "    cross:\n      sysroot: /s\n"))
       result.errors.should be_empty
-      result.warnings.should eq(["builds[0].platforms[0]: windows/amd64 is accepted but cannot be built yet; it will be skipped"])
+      result.warnings.should be_empty
+    end
+
+    # crystalreleaser runs on linux and macOS: a windows binary is always
+    # built for another system, and the docker images are linux ones.
+    it "refuses a windows build that is not cross-compiled" do
+      errors(build_with("      - os: windows\n        arch: amd64\n"))
+        .should eq(["builds[0].platforms[0]: windows binaries are built with the cross strategy only"])
+      errors(build_with("      - os: windows\n        arch: amd64\n        strategy: docker\n"))
+        .should eq(["builds[0].platforms[0]: the docker strategy only builds linux binaries"])
+    end
+
+    # Only zig has been seen linking a windows binary from linux and macOS:
+    # clang wants a mingw sysroot and lld, gcc a mingw cross gcc.
+    it "refuses a windows build linked with cc" do
+      errors(build_with("      - os: windows\n        arch: amd64\n        strategy: cross\n", "    cross:\n      linker: cc\n      sysroot: /s\n"))
+        .should eq(["builds[0].platforms[0]: windows binaries are linked with cross.linker: zig only"])
+    end
+
+    # zig links the .a of the sysroot already, and a windows program always
+    # loads the system DLLs: there is no static: true to ask for.
+    it "refuses static on windows" do
+      errors(build_with("      - os: windows\n        arch: amd64\n        strategy: cross\n        static: true\n", "    cross:\n      sysroot: /s\n"))
+        .should eq(["builds[0].platforms[0]: static linking is not supported on windows (the binary links the " \
+                    "sysroot's .a libraries already)"])
     end
 
     it "warns, without failing, about a native build for another platform" do

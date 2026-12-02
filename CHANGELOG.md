@@ -5,6 +5,42 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Windows binaries, for windows/amd64 and windows/arm64: built with the
+  `cross` strategy and `linker: zig` against a sysroot of static libraries
+  (MSYS2's packages: the README has the recipe), for the MinGW ABI
+  (`x86_64-windows-gnu`, `aarch64-windows-gnu`). The binary is named
+  `<binary>.exe`, in `dist/`, in its archives and as a `binary` asset;
+  `{{ .Binary }}` stays the bare name. A windows platform is built and
+  checked at the merge like any other, where it used to be skipped with a
+  warning.
+- `check` refuses a windows platform built otherwise than by the cross
+  strategy, linked with `cc`, or with `static: true`, and warns that the
+  aliases of a build are left out of windows, whose archives hold no
+  symbolic links.
+- The aqua entry lists bare binary names, read from a non-windows archive
+  when there is one: aqua looks for `<name>.exe` itself on windows.
+
+### Changed
+
+- A windows platform is no longer skipped: a configuration that declares
+  one must now give it `strategy: cross` and a `cross.sysroot`, keep
+  `cross.linker: zig`, and drop `static: true`; `check` refuses it otherwise,
+  where it used to pass with a warning. A build or a merge without it now
+  reports it missing.
+
+### Fixed
+
+- A cross build of a binary whose name holds a dot (`binary: foo.bar`)
+  failed to link: crystal wrote the object to the binary's own name. It is
+  now told the object's path itself.
+- The cross builds of one program no longer share crystal's cache: two
+  platforms compiled at the same time took each other's object. Each has
+  its own cache, outside crystal's, which crystal prunes.
+
 ## [0.4.0] - 2026-11-18
 
 ### Added

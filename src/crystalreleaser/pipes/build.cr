@@ -13,7 +13,7 @@ module Crystalreleaser
   module Pipes
     # Compiles every (build, platform) pair this host can produce, in
     # parallel, and registers the binaries. Pairs another host must build
-    # (a native darwin build on Linux, windows) are skipped with a warning:
+    # (a native darwin build on Linux) are skipped with a warning:
     # that is what lets the split mode spread a release over several runners.
     #
     # Emulated docker builds (arm64 on an amd64 host) run one at a time,
@@ -75,10 +75,6 @@ module Crystalreleaser
         couple = "#{platform.os}/#{platform.arch}"
         options = ctx.options
         return false if filtered_out?(platform, options)
-        if platform.os == "windows"
-          ctx.logger.warn("skipping #{build.id} #{couple}: windows builds are not supported yet")
-          return false
-        end
         if platform.strategy == "native" && !ctx.host.matches?(platform.os, platform.arch)
           ctx.logger.warn("skipping #{build.id} #{couple}: native build on a #{ctx.host} host")
           return false
@@ -155,8 +151,10 @@ module Crystalreleaser
         # With the binary, so that the archive, aqua and package pipes find
         # them where they find the binary, on the machine that merges split
         # builds as well. Absent without aliases: artifacts.json is unchanged.
-        extra["aliases"] = build.aliases.join(',') unless build.aliases.empty?
-        ctx.artifacts.add(Artifact.new(Artifact::Type::Binary, build.binary, ctx.relative(path.to_s),
+        # Never on windows: they are symbolic links, which its archives lack.
+        extra["aliases"] = build.aliases.join(',') unless build.aliases.empty? || platform.os == "windows"
+        name = Builders.binary_name(build.binary, platform.os)
+        ctx.artifacts.add(Artifact.new(Artifact::Type::Binary, name, ctx.relative(path.to_s),
           os: platform.os, arch: platform.arch, build_id: build.id, size: File.size(path), extra: extra))
         if description = Builders.describe(path.to_s)
           Builders.file_warnings(description, platform.os, platform.arch, static: platform.static?).each do |warning|

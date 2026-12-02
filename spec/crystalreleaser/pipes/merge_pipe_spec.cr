@@ -52,6 +52,16 @@ describe Crystalreleaser::Pipes::Merge do
     end
   end
 
+  # A windows binary is built like any other: a release without it is
+  # missing a platform.
+  it "reports a windows platform that no runner built" do
+    config = CONFIG + "\n      - os: windows\n        arch: amd64\n        strategy: cross\n"
+    Fixture.project(config: config) do |project|
+      merge_error(split_build(project))
+        .should eq("missing platforms: toy windows/amd64 (use --allow-missing to release without them)")
+    end
+  end
+
   it "fails when dist/ holds no split build" do
     Fixture.project(config: CONFIG) do |project|
       options = Crystalreleaser::Options.new
