@@ -29,7 +29,7 @@ From a release (Linux binaries are static), once one is published:
 - the archives (zip for Windows), `.deb` and `.rpm` of the GitHub release page;
 - Homebrew: `brew install jbox-web/tap/crystalreleaser`;
 - aqua, with the [jbox-web registry](https://github.com/jbox-web/aqua-registry)
-  configured: package `jbox-web/crystalreleaser`.
+  configured: package `jbox-web/crystalreleaser` (Windows included).
 
 From source (Crystal >= 1.20):
 
@@ -498,8 +498,8 @@ field.
   file and run it. The `files:` are left out, and each platform must have
   one binary only. A name template without the version gives stable names:
   `name_template: "{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}"` publishes
-  `myapp-linux-amd64`. The Homebrew formula and the aqua entry only ever
-  describe the tar.gz archives.
+  `myapp-linux-amd64`. The Homebrew formula only ever describes the tar.gz
+  archives, and the aqua entry the tar.gz and zip ones.
 - **aliases**, on a build: other names the binary is installed under, each a
   symbolic link to it, next to it (`aliases: [donico-manager]` for a binary
   `donico`). The link's target is the binary's bare name, so it holds
@@ -537,7 +537,13 @@ field.
   is written only for a pre-release whose archive names do not hold the
   version), and `bin/"name"` in the default test.
 - **aqua**: a `github_release` package whose `asset` template and
-  `supported_envs` are derived from the archives actually produced.
+  `supported_envs` are derived from the archives actually produced: the
+  tar.gz ones, and the zip of a platform that has no tar.gz. A system
+  archived as zip beside others in tar.gz (windows, by a format override)
+  gets an override (`goos: windows`, `format: zip`), and the asset name then
+  ends with `{{.Format}}`; aqua finds `<name>.exe` in the windows archive on
+  its own. One entry describes all of them: a zip whose name, folder or
+  binaries differ from the tar.gz archives is left out, with a warning.
 - **skip_upload**, on a `brews` or an `aqua` entry: `false` (default) pushes
   the file on every release, `true` only writes it in `dist/`, and `auto`
   does not push it for a semver pre-release (`v1.2.0-rc.1`), so that the

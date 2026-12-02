@@ -94,6 +94,10 @@ there are only these:
 - `.github/workflows/release.yml` has no canonical template: it is the
   split/merge release of docs/github-actions.md, building the tool from source,
   with a `windows` job that cross-compiles the windows binaries with zig.
+  Run by hand (`gh workflow run release.yml`) it is a rehearsal: snapshots,
+  merged by the `rehearse` job without publishing, secrets nor write
+  permission. The choice is made on the event, never on the ref. Run it
+  green on master before tagging a release.
 - `Brewfile` — `gettext` removed, `cask 'docker'` uncommented with a comment
   of its own (the docker build strategy, not `docker buildx bake`), the
   commented `ollama` example dropped, `openssl@4` and `pkgconf` added: the release builds

@@ -287,6 +287,123 @@ describe Crystalreleaser::Pipes::Aqua do
     end
   end
 
+  # A system archived as zip (windows, by a format override) is described
+  # the way aqua's own registry does it (goreleaser's entry): the asset name
+  # ends with {{.Format}}, and an override gives that system its format.
+  # From a real run of the archive pipe, with its zip.
+  it "describes a system archived as zip with a format override" do
+    config = CONFIG + "\narchives:\n  - id: default\n    files: []\n    format_overrides:\n      - { os: windows, formats: [zip] }\n"
+    Fixture.project(config: config) do |project|
+      ctx = spec_context(project, env: {"AQUA_REGISTRY_TOKEN" => "aqua-secret"})
+      fake_binary(ctx, "linux", "amd64")
+      fake_binary(ctx, "linux", "arm64")
+      fake_binary(ctx, "windows", "amd64", binary: "toy.exe")
+      fake_binary(ctx, "windows", "arm64", binary: "toy.exe")
+      Crystalreleaser::Pipes::Archive.new.run(ctx)
+      Crystalreleaser::Pipes::Aqua.new.run(ctx)
+
+      package = YAML.parse(File.read(project.path("dist/aqua/registry.yaml")))["packages"][0]
+      package["asset"].should eq("toy_{{trimV .Version}}_{{.OS}}_{{.Arch}}.{{.Format}}")
+      package["format"].should eq("tar.gz")
+      package["overrides"].should eq(YAML.parse("[{goos: windows, format: zip}]"))
+      package["supported_envs"].should eq(YAML.parse("[linux, windows]"))
+      package["files"].should eq(YAML.parse("[{name: toy}]"))
+    end
+  end
+
+  it "describes a project archived as zip everywhere without any override" do
+    config = CONFIG + "\narchives:\n  - id: default\n    files: []\n    formats: [zip]\n"
+    Fixture.project(config: config) do |project|
+      ctx = spec_context(project, env: {"AQUA_REGISTRY_TOKEN" => "aqua-secret"})
+      fake_binary(ctx, "windows", "amd64", binary: "toy.exe")
+      fake_binary(ctx, "linux", "amd64")
+      Crystalreleaser::Pipes::Archive.new.run(ctx)
+      Crystalreleaser::Pipes::Aqua.new.run(ctx)
+
+      package = YAML.parse(File.read(project.path("dist/aqua/registry.yaml")))["packages"][0]
+      {package["asset"], package["format"]}.should eq({"toy_{{trimV .Version}}_{{.OS}}_{{.Arch}}.zip", "zip"})
+      package["overrides"]?.should be_nil
+      package["supported_envs"].should eq(YAML.parse("[linux/amd64, windows/amd64]"))
+    end
+  end
+
+  # A system that has both takes its tar.gz: one asset per platform.
+  it "prefers the tar.gz of a system archived in both formats" do
+    config = CONFIG + "\narchives:\n  - id: default\n    files: []\n    formats: [tar.gz, zip]\n"
+    Fixture.project(config: config) do |project|
+      ctx = spec_context(project, env: {"AQUA_REGISTRY_TOKEN" => "aqua-secret"})
+      fake_binary(ctx, "linux", "amd64")
+      Crystalreleaser::Pipes::Archive.new.run(ctx)
+      Crystalreleaser::Pipes::Aqua.new.run(ctx)
+
+      package = YAML.parse(File.read(project.path("dist/aqua/registry.yaml")))["packages"][0]
+      {package["asset"], package["format"]}.should eq({"toy_{{trimV .Version}}_{{.OS}}_{{.Arch}}.tar.gz", "tar.gz"})
+      package["overrides"]?.should be_nil
+    end
+  end
+
+  # A zip that does not look like the tar.gz archives (another name, another
+  # folder, other binaries) cannot share their entry. It was ignored before
+  # zip archives were described: it is left out, with a warning, rather than
+  # failing a release that used to pass or describing files the zip lacks.
+  {
+    "another name"   => "    name_template: \"{{ .ProjectName }}-win-{{ .Arch }}\"\n",
+    "another folder" => "    wrap_in_directory: true\n",
+  }.each do |difference, setting|
+    it "leaves out a zip with #{difference} than the tar.gz archives, with a warning" do
+      config = CONFIG + "\narchives:\n  - id: unix\n    builds: [toy]\n    files: []\n" \
+                        "  - id: win\n    builds: [toy-win]\n    files: []\n    formats: [zip]\n" + setting
+      Fixture.project(config: config) do |project|
+        log = IO::Memory.new
+        ctx = spec_context(project, env: {"AQUA_REGISTRY_TOKEN" => "aqua-secret"}, log: log)
+        fake_binary(ctx, "linux", "amd64")
+        fake_binary(ctx, "windows", "amd64", build_id: "toy-win", binary: "toy.exe")
+        Crystalreleaser::Pipes::Archive.new.run(ctx)
+        zip = ctx.artifacts.filter(type: Crystalreleaser::Artifact::Type::Archive).find! { |archive| archive.os == "windows" }.name
+        Crystalreleaser::Pipes::Aqua.new.run(ctx)
+
+        package = YAML.parse(File.read(project.path("dist/aqua/registry.yaml")))["packages"][0]
+        {package["asset"], package["format"]}.should eq({"toy_{{trimV .Version}}_{{.OS}}_{{.Arch}}.tar.gz", "tar.gz"})
+        package["overrides"]?.should be_nil
+        package["supported_envs"].should eq(YAML.parse("[linux/amd64]"))
+        log.to_s.should contain("⚠ aqua: #{zip} is left out of the entry: its name, its folder or its binaries " \
+                                "differ from toy_1.2.3-rc.1_linux_amd64.tar.gz\n")
+      end
+    end
+  end
+
+  # An override is for a whole system unless it names an architecture: with
+  # the tar.gz of one and the zip of the other, it must name it, or aqua
+  # asks for a zip that does not exist.
+  it "names the architecture of an override when the system is not all in that format" do
+    config = CONFIG + "\narchives:\n  - id: a\n    builds: [toy]\n    files: []\n" \
+                      "  - id: b\n    builds: [toy-arm]\n    files: []\n    formats: [zip]\n"
+    Fixture.project(config: config) do |project|
+      ctx = spec_context(project, env: {"AQUA_REGISTRY_TOKEN" => "aqua-secret"})
+      fake_binary(ctx, "linux", "amd64")
+      fake_binary(ctx, "linux", "arm64", build_id: "toy-arm")
+      Crystalreleaser::Pipes::Archive.new.run(ctx)
+      Crystalreleaser::Pipes::Aqua.new.run(ctx)
+
+      package = YAML.parse(File.read(project.path("dist/aqua/registry.yaml")))["packages"][0]
+      package["asset"].should eq("toy_{{trimV .Version}}_{{.OS}}_{{.Arch}}.{{.Format}}")
+      package["overrides"].should eq(YAML.parse("[{goos: linux, goarch: arm64, format: zip}]"))
+      package["supported_envs"].should eq(YAML.parse("[linux]"))
+    end
+  end
+
+  it "fails when no archive is a tar.gz or a zip" do
+    config = CONFIG + "\narchives:\n  - id: default\n    formats: [binary]\n    name_template: \"{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}\"\n"
+    Fixture.project(config: config) do |project|
+      ctx = spec_context(project, env: {"AQUA_REGISTRY_TOKEN" => "aqua-secret"})
+      fake_binary(ctx, "linux", "amd64")
+      Crystalreleaser::Pipes::Archive.new.run(ctx)
+      expect_raises(Crystalreleaser::PackageError, "aqua: no tar.gz or zip archive to point to") do
+        Crystalreleaser::Pipes::Aqua.new.run(ctx)
+      end
+    end
+  end
+
   # The archive holds the link, but the entry would install a name pointing
   # at nothing aqua extracts.
   it "refuses an alias whose binary is not in the archive" do

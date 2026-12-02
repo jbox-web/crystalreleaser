@@ -21,8 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   strategy, linked with `cc`, or with `static: true`, and warns that the
   aliases of a build are left out of windows, whose archives hold no
   symbolic links.
-- The aqua entry lists bare binary names, read from a non-windows archive
-  when there is one: aqua looks for `<name>.exe` itself on windows.
+- The aqua entry describes zip archives too: the zip of a platform that has
+  no tar.gz, which makes a windows zip installable with aqua (and with mise,
+  through it). A system archived as zip beside others in tar.gz gets an
+  `overrides` entry, and the asset name then ends with `{{.Format}}`; a
+  project archived as zip everywhere, which had no entry at all, gets
+  `format: zip`. A zip whose name, folder or binaries differ from the tar.gz
+  archives is left out with a warning. The entry lists bare binary names, read from a non-windows
+  archive when there is one: aqua looks for `<name>.exe` itself on windows.
 - crystalreleaser itself is released for windows/amd64 and windows/arm64
   (zip archives), cross-compiled with zig against the static libraries of
   `scripts/windows-sysroot.sh` (`mise release:windows-sysroot`). Each binary
@@ -31,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- crystalreleaser's release workflow can be run by hand as a rehearsal: the
+  same jobs build snapshots and the last one merges them without publishing
+  (docs/github-actions.md shows how to do the same).
 - crystalreleaser's own binaries are built with `-Dwithout_iconv`: on
   windows iconv would be the LGPL libiconv, linked statically. GitHub's
   responses are read as UTF-8, whatever charset they announce: the stdlib's

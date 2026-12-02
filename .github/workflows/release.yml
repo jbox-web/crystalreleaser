@@ -6,6 +6,13 @@ name: Release
 # `build --split`, then one job merges and publishes. The tool is compiled
 # from the tagged sources on every runner (`mise dev:build`), so a release
 # never depends on a previous one.
+#
+# Run by hand (`gh workflow run release.yml`), it is a rehearsal, whatever
+# the ref it is run on, a tag included: the same jobs build snapshots, and
+# the `rehearse` job merges them without publishing anything, with no secret
+# and no write permission. That is the only run of this path before a tag:
+# the split over four runners, the artifacts carried between jobs and the
+# merge. Only the push of a tag publishes.
 
 # Every job starts with no permission; only the publishing job opts in.
 permissions: {}
@@ -15,11 +22,16 @@ permissions: {}
 # the tool name exactly as declared in mise.toml.
 env:
   MISE_DISABLE_TOOLS: aqua:elbywan/crystalline
+  # Empty on the push of a tag. A run started by hand is a rehearsal and
+  # builds snapshots. Decided on the event, not on the ref: started by hand
+  # on a tag, the workflow must not publish that tag again.
+  BUILD_FLAGS: ${{ github.event_name != 'push' && '--snapshot' || '' }}
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 # A tag pushed again while its release is still running must wait: two runs
 # would delete and upload the assets of the same release at the same time.
@@ -80,7 +92,10 @@ jobs:
         run: mise dev:build
 
       - name: Build the linux binaries
-        run: bin/crystalreleaser build --split --clean
+        run: |
+          # Unquoted on purpose: empty on a tag push, a flag in a rehearsal.
+          # shellcheck disable=SC2086
+          bin/crystalreleaser build --split --clean $BUILD_FLAGS
 
       - name: Upload
         uses: actions/upload-artifact@v7
@@ -117,7 +132,10 @@ jobs:
       # Fails when the binary depends on a library macOS does not ship
       # (otool -L): the check runs in the build itself.
       - name: Build the darwin/arm64 binary
-        run: bin/crystalreleaser build --split --clean
+        run: |
+          # Unquoted on purpose: empty on a tag push, a flag in a rehearsal.
+          # shellcheck disable=SC2086
+          bin/crystalreleaser build --split --clean $BUILD_FLAGS
 
       - name: Upload
         uses: actions/upload-artifact@v7
@@ -154,7 +172,10 @@ jobs:
       # Fails when the binary depends on a library macOS does not ship
       # (otool -L): the check runs in the build itself.
       - name: Build the darwin/amd64 binary
-        run: bin/crystalreleaser build --split --clean
+        run: |
+          # Unquoted on purpose: empty on a tag push, a flag in a rehearsal.
+          # shellcheck disable=SC2086
+          bin/crystalreleaser build --split --clean $BUILD_FLAGS
 
       - name: Upload
         uses: actions/upload-artifact@v7
@@ -191,7 +212,10 @@ jobs:
         run: mise release:windows-sysroot
 
       - name: Build the windows binaries
-        run: bin/crystalreleaser build --split --clean --os windows
+        run: |
+          # Unquoted on purpose: empty on a tag push, a flag in a rehearsal.
+          # shellcheck disable=SC2086
+          bin/crystalreleaser build --split --clean --os windows $BUILD_FLAGS
 
       - name: Upload
         uses: actions/upload-artifact@v7
@@ -200,6 +224,7 @@ jobs:
           path: dist/
 
   release:
+    if: github.event_name == 'push'
     needs: [linux, darwin_arm64, darwin_amd64, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -235,3 +260,37 @@ jobs:
           # cannot write to them.
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           AQUA_REGISTRY_TOKEN: ${{ secrets.AQUA_REGISTRY_TOKEN }}
+
+  # The merge of a run started by hand: what `release` does, on snapshots,
+  # up to the publication it skips. No secret and no permission: the job only
+  # reads what the build jobs uploaded.
+  rehearse:
+    if: github.event_name != 'push'
+    needs: [linux, darwin_arm64, darwin_amd64, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Git checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup mise
+        uses: jdx/mise-action@v5
+
+      - name: Build crystalreleaser
+        run: mise dev:build
+
+      - name: Download the split builds
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist/
+          merge-multiple: true
+
+      - name: Merge without publishing
+        run: bin/crystalreleaser release --merge --snapshot --skip=publish
+
+      - name: List what a release would publish
+        run: ls -l dist/ && cat dist/aqua/registry.yaml

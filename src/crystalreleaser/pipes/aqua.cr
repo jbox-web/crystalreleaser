@@ -46,15 +46,12 @@ module Crystalreleaser
       end
 
       def registry(ctx : Context, aqua : Config::Aqua) : String
-        archives = ctx.artifacts.filter(type: Artifact::Type::Archive).select { |artifact| artifact.extra["format"]? == "tar.gz" }
-        raise PackageError.new("aqua: no tar.gz archive to point to") if archives.empty?
         version = ctx.version_info.version
-        templates = archives.map { |archive| aqua_template(archive.name, version, archive.os, archive.arch) }.uniq!
-        unless templates.size == 1
-          raise PackageError.new("aqua: the archive names do not follow one template: #{templates.join(", ")}")
-        end
+        archives = described_archives(ctx, version)
+        raise PackageError.new("aqua: no tar.gz or zip archive to point to") if archives.empty?
+        format, overrides, asset = asset_of(archives, version)
         first = reference_archive(archives)
-        wrap = first.extra["wrap"]?.presence.try { |dir| aqua_template(dir, version, first.os, first.arch) }
+        wrap = wrap_template(first, version)
         binaries = binary_names(first)
         aliases = (first.extra["aliases"]? || "").split(',').reject(&.empty?).map(&.partition('='))
         # Each alias is listed under its binary: one whose binary is not in
@@ -79,8 +76,16 @@ module Crystalreleaser
           io << "    description: " << scalar(aqua.description) << "\n" unless aqua.description.empty?
           # A string: aqua evaluates it as an expression.
           io << "    version_constraint: \"true\"\n"
-          io << "    asset: " << scalar(templates.first) << "\n"
-          io << "    format: tar.gz\n"
+          io << "    asset: " << scalar(asset) << "\n"
+          io << "    format: " << format << "\n"
+          unless overrides.empty?
+            io << "    overrides:\n"
+            overrides.each do |override|
+              io << "      - goos: " << scalar(override.os) << "\n"
+              override.arch.try { |arch| io << "        goarch: " << scalar(arch) << "\n" }
+              io << "        format: " << override.format << "\n"
+            end
+          end
           io << "    files:\n"
           binaries.each do |binary|
             io << "      - name: " << scalar(binary) << "\n"
@@ -101,6 +106,82 @@ module Crystalreleaser
             io << "      algorithm: sha256\n"
           end
         end
+      end
+
+      # A system, or one architecture of it, archived in another format than
+      # the entry's.
+      private record Override, os : String, arch : String?, format : String
+
+      # The format of the entry, what is archived in another one, and the
+      # asset name template all the archives follow.
+      private def asset_of(archives : Array(Artifact), version : String) : {String, Array(Override), String}
+        format = archives.any? { |archive| format_of(archive) == "tar.gz" } ? "tar.gz" : "zip"
+        overrides = overrides_of(archives, format)
+        # With an override the name ends with aqua's {{.Format}}, as in its
+        # own registry; otherwise with the one format, as it always did.
+        extension = overrides.empty? ? format : "{{.Format}}"
+        templates = archives.map { |archive| "#{base_template(archive, version)}.#{extension}" }.uniq!
+        unless templates.size == 1
+          raise PackageError.new("aqua: the archive names do not follow one template: #{templates.join(", ")}")
+        end
+        {format, overrides, templates.first}
+      end
+
+      # One override per system wholly archived in another format than
+      # `format`, and one per architecture otherwise: an override without
+      # `goarch` applies to the whole system, and aqua would ask for an asset
+      # that does not exist. Sorted by system, then architecture.
+      private def overrides_of(archives : Array(Artifact), format : String) : Array(Override)
+        archives.group_by(&.os.to_s).to_a.sort_by!(&.[0]).flat_map do |(system, group)|
+          others = group.reject { |archive| format_of(archive) == format }
+          if others.size == group.size
+            others.map { |archive| Override.new(system, nil, format_of(archive)) }.uniq!
+          else
+            others.map { |archive| Override.new(system, archive.arch, format_of(archive)) }.uniq!.sort_by!(&.arch.to_s)
+          end
+        end
+      end
+
+      # The archives aqua can install from: the tar.gz ones, and the zip of the
+      # platforms that have no tar.gz (windows, usually, by a format
+      # override). The bare binaries of the `binary` format are left out.
+      #
+      # A zip only joins tar.gz archives it looks like: same name, same
+      # folder, same binaries, since one entry describes them all. One that
+      # differs (another `archives:` entry) is left out with a warning.
+      private def described_archives(ctx : Context, version : String) : Array(Artifact)
+        archives = ctx.artifacts.filter(type: Artifact::Type::Archive)
+        tar_gz = archives.select { |archive| format_of(archive) == "tar.gz" }
+        covered = tar_gz.map { |archive| {archive.os, archive.arch} }
+        zips = archives.select { |archive| format_of(archive) == "zip" && !covered.includes?({archive.os, archive.arch}) }
+        return zips if tar_gz.empty?
+
+        reference = reference_archive(tar_gz)
+        kept, left_out = zips.partition { |zip| layout(zip, version) == layout(reference, version) }
+        left_out.each do |zip|
+          ctx.logger.warn("aqua: #{zip.name} is left out of the entry: its name, its folder or its binaries " \
+                          "differ from #{reference.name}")
+        end
+        tar_gz + kept
+      end
+
+      # What one entry must have in common for every archive it describes.
+      private def layout(archive : Artifact, version : String) : {String, String?, Array(String)}
+        {base_template(archive, version), wrap_template(archive, version), binary_names(archive).sort}
+      end
+
+      # The name of `archive` without its format, as an aqua template.
+      private def base_template(archive : Artifact, version : String) : String
+        aqua_template(archive.name.rchop(".#{format_of(archive)}"), version, archive.os, archive.arch)
+      end
+
+      # The folder that wraps the files of `archive`, as an aqua template.
+      private def wrap_template(archive : Artifact, version : String) : String?
+        archive.extra["wrap"]?.presence.try { |dir| aqua_template(dir, version, archive.os, archive.arch) }
+      end
+
+      private def format_of(archive : Artifact) : String
+        archive.extra["format"]? || ""
       end
 
       # A windows archive holds <name>.exe and no aliases: the entry is read

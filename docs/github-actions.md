@@ -150,6 +150,31 @@ Notes:
   the release with `--snapshot` on pull requests needs neither secret: the
   packages are then left unsigned, with a warning.
 
+- The split, the artifacts carried between jobs and the merge only run on a
+  tag, that is during the release itself. To rehearse them, add
+  `workflow_dispatch` to the workflow, make the build jobs build snapshots
+  when the run was started by hand, and give that case a merge job of its
+  own, without secrets nor write permission, as crystalreleaser's own
+  [release.yml](../.github/workflows/release.yml) does:
+
+  ```yaml
+  env:
+    BUILD_FLAGS: ${{ github.event_name != 'push' && '--snapshot' || '' }}
+  # ...
+        run: bin/crystalreleaser build --split --clean $BUILD_FLAGS
+  # ...
+    release:
+      if: github.event_name == 'push'
+  # ...
+    rehearse:
+      if: github.event_name != 'push'
+      # ...
+        run: bin/crystalreleaser release --merge --snapshot --skip=publish
+  ```
+
+  Decide on the event, not on the ref: a run started by hand on a tag would
+  otherwise publish that tag again. `gh workflow run release.yml` then runs
+  every job without publishing anything.
 - `upload-artifact` does not keep Unix permissions; `release --merge` restores
   the executable bit of every binary it reads back.
 - `fetch-depth: 0` matters: a release needs the previous tag and the history
