@@ -26,7 +26,7 @@ still executable. One optional step calls a tool of the machine: signing the
 
 From a release (Linux binaries are static), once one is published:
 
-- the archives, `.deb` and `.rpm` of the GitHub release page;
+- the archives (zip for Windows), `.deb` and `.rpm` of the GitHub release page;
 - Homebrew: `brew install jbox-web/tap/crystalreleaser`;
 - aqua, with the [jbox-web registry](https://github.com/jbox-web/aqua-registry)
   configured: package `jbox-web/crystalreleaser`.
@@ -143,6 +143,28 @@ done
 # cross.sysroot: $PWD/clangarm64
 ```
 
+A program that links more than the core libraries needs more in that
+sysroot, and three things are worth knowing (crystalreleaser's own windows
+binaries meet all three: see `scripts/windows-sysroot.sh` and its
+`.crystalreleaser.yml`):
+
+- OpenSSL (`mingw-w64-clang-<arch>-openssl`) linked statically needs
+  `bcrypt`, which crystal does not list: add `link_flags: [-lbcrypt]` under
+  `cross:`;
+- MSYS2 ships libyaml as a DLL only: a program that uses `YAML` needs a
+  `libyaml.a` compiled for the target, which `zig cc` does from libyaml's
+  own sources;
+- MSYS2's libiconv is LGPL, and it is linked statically. A program that
+  converts no text encoding can leave it out with `flags: [-Dwithout_iconv]`;
+  the stdlib then raises `NotImplementedError` on any conversion, including
+  when `HTTP::Client` reads a response whose `Content-Type` announces a
+  charset other than a lowercase `utf-8`.
+
+Each platform of a cross build compiles in a crystal cache of its own, under
+`$XDG_CACHE_HOME/crystalreleaser/crystal` (`~/.cache` by default): crystal
+keeps one cache per main file whatever the target, which two platforms
+compiled at once would share.
+
 The Crystal of the macOS package (1.20.3 and 1.22.3 checked) cannot
 cross-compile for windows, nor for linux a program that uses OpenSSL: the
 symbolic links of its `src/lib_c` point at folders that do not exist
@@ -151,7 +173,22 @@ symbolic links of its `src/lib_c` point at folders that do not exist
 `can't find file 'c/stdio'` or `'c/linux/tls'`. The Linux package is sound.
 On a Mac, point `CRYSTAL_PATH` at a sound copy of the same version's `src`,
 for instance the `share/crystal/src` of its windows package:
-`CRYSTAL_PATH=lib:/path/to/crystal-windows/share/crystal/src`.
+`CRYSTAL_PATH=lib:/path/to/crystal-windows/share/crystal/src`
+([crystal-lang/distribution-scripts#472](https://github.com/crystal-lang/distribution-scripts/issues/472)).
+
+crystalreleaser also runs on a Windows host (tried on Windows 11 arm64 with
+the windows-aarch64-gnu package of Crystal 1.20.3, git and zig; no CI job
+covers it). There it builds windows binaries with the `cross` strategy,
+archives them and merges split builds; paths are written with `/` in
+`artifacts.json`, so a split build made there merges on another system.
+Two limits:
+
+- a cross build for another system (linux, darwin, freebsd) stops in
+  crystal's standard library, which runs a POSIX shell command at compile
+  time ([crystal-lang/crystal#18085](https://github.com/crystal-lang/crystal/issues/18085));
+  with that fixed, it needs `sh` on the `PATH` (MSYS2, Git for Windows);
+- the docker strategy runs its containers as root: Windows has no POSIX
+  user to hand `dist/` and the volumes to.
 
 A darwin binary may only depend on the libraries every Mac has, under
 `/usr/lib` and `/System/Library`: after each darwin build, `otool -L` lists
@@ -580,10 +617,11 @@ gh secret set RPM_SIGNING_PASSPHRASE    # reads the value from standard input
 
 ### Third-party notices
 
-The static binary embeds the licenses of what it links (openssl, pcre2,
-libyaml, zlib, boehm-gc, musl, libgcc, Crystal): `crystalreleaser licenses`.
-pcre2, libyaml, zlib and musl come with their own license file, copyright
-notice included, as their licenses require.
+The binary embeds the licenses of what it links (openssl, pcre2, libyaml,
+zlib, boehm-gc, Crystal, and its C runtime: musl and libgcc, or mingw-w64 and
+libunwind in the windows binaries): `crystalreleaser licenses`. pcre2,
+libyaml, zlib, musl, mingw-w64 and libunwind come with their own license
+file, copyright notice included, as their licenses require.
 
 ## Development
 

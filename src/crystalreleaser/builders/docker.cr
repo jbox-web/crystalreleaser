@@ -4,9 +4,12 @@ require "file_utils"
 require "../context"
 require "./builder"
 
-lib LibC
-  fun getgid : GidT
-end
+# Not on windows, which has no POSIX user ids (see Docker.user_ids).
+{% unless flag?(:windows) %}
+  lib LibC
+    fun getgid : GidT
+  end
+{% end %}
 
 module Crystalreleaser
   module Builders
@@ -18,7 +21,8 @@ module Crystalreleaser
     # The project is bind-mounted at /src and the container runs as the
     # calling user, so dist/ is not left owned by root. Named volumes keep
     # the compiler cache and lib/ between runs; they are chowned to that user
-    # first, since docker creates them root-owned.
+    # first, since docker creates them root-owned. A windows host has no such
+    # user: the build runs as root there (see user_ids).
     #
     # The volumes are named after the architecture and the project (a digest
     # of its path), and the lib one after the build as well: two builds of a
@@ -162,8 +166,29 @@ module Crystalreleaser
         end
       end
 
+      # The user the container runs as, so that dist/ is not left owned by
+      # root: the calling one. Root on windows, which has no POSIX user to
+      # hand files to: Docker Desktop runs the linux containers in a machine
+      # of its own, where ownership means nothing to the host, and root can
+      # write the volumes of any image, whatever its own USER.
+      def self.user_ids(windows : Bool = {{ flag?(:windows) }}) : {UInt32, UInt32}
+        return {0_u32, 0_u32} if windows
+        {% if flag?(:windows) %}
+          {0_u32, 0_u32}
+        {% else %}
+          {LibC.getuid.to_u32, LibC.getgid.to_u32}
+        {% end %}
+      end
+
+      # What a build runs: the volumes handed to its user first, then the
+      # compilation.
+      def commands(build : Config::Build, platform : Config::Platform, ctx : Context,
+                   ids : {UInt32, UInt32} = Docker.user_ids) : Array(Array(String))
+        [prepare_command(build, platform, ctx, ids), command(build, platform, ctx, ids)]
+      end
+
       def command(build : Config::Build, platform : Config::Platform, ctx : Context,
-                  uid : UInt32 = LibC.getuid, gid : UInt32 = LibC.getgid) : Array(String)
+                  ids : {UInt32, UInt32} = Docker.user_ids) : Array(String)
         main = build.main || raise BuildError.new("#{label(build, platform)}: no main file")
         output = container_path(ctx, Builders.output_path(ctx, build, platform), build, platform)
 
@@ -177,6 +202,7 @@ module Crystalreleaser
 
         args = ["docker", "run", "--rm"]
         args.concat(["--platform", "linux/#{platform.arch}"]) if build.docker.platform_flag?
+        uid, gid = ids
         args.concat(["--user", "#{uid}:#{gid}",
                      "-v", "#{ctx.dir}:/src", "-w", "/src",
                      "-v", "#{cache_volume(platform, ctx)}:/cache",
@@ -189,7 +215,8 @@ module Crystalreleaser
 
       # Run as root once, so the volumes belong to the user the build runs as.
       def prepare_command(build : Config::Build, platform : Config::Platform, ctx : Context,
-                          uid : UInt32 = LibC.getuid, gid : UInt32 = LibC.getgid) : Array(String)
+                          ids : {UInt32, UInt32}) : Array(String)
+        uid, gid = ids
         args = ["docker", "run", "--rm"]
         args.concat(["--platform", "linux/#{platform.arch}"]) if build.docker.platform_flag?
         args.concat(["-v", "#{cache_volume(platform, ctx)}:/cache", "-v", "#{lib_volume(build, platform, ctx)}:/lib-cache",
@@ -203,7 +230,7 @@ module Crystalreleaser
         Dir.mkdir_p(File.dirname(output))
         build_image(build, platform, ctx) if builds_image?(build)
 
-        {prepare_command(build, platform, ctx), command(build, platform, ctx)}.each do |args|
+        commands(build, platform, ctx).each do |args|
           ctx.logger.debug(args.join(' '))
           ok, log = Builders.capture(args, env: environment(build, platform, ctx))
           raise BuildError.new("#{label(build, platform)}: #{log.strip}") unless ok
@@ -221,10 +248,8 @@ module Crystalreleaser
       end
 
       private def container_path(ctx : Context, path : String, build : Config::Build, platform : Config::Platform) : String
-        relative = Path[path].relative_to(ctx.dir).to_s
-        if relative.starts_with?("..")
-          raise BuildError.new("#{label(build, platform)}: dist must be inside the project to build with docker")
-        end
+        relative = Context.project_relative(Path[path], Path[ctx.dir])
+        raise BuildError.new("#{label(build, platform)}: dist must be inside the project to build with docker") unless relative
         "/src/#{relative}"
       end
     end

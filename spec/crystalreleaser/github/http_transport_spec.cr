@@ -52,6 +52,29 @@ describe Crystalreleaser::Github::HttpTransport do
     end
   end
 
+  # crystalreleaser is built with -Dwithout_iconv, where the stdlib's
+  # decoding of a Content-Type charset raises NotImplementedError for any
+  # value but a lowercase "utf-8" (an error page in "UTF-8" was enough). The
+  # transport reads every body as it is, as UTF-8: GitHub's API speaks
+  # nothing else, and nothing then depends on iconv.
+  {"UTF-8", "ISO-8859-1"}.each do |charset|
+    it "reads a body announced as #{charset} as it is, without converting it" do
+      bytes = Bytes['c'.ord, 'a'.ord, 'f'.ord, 0xE9]
+      server = HTTP::Server.new do |context|
+        context.response.content_type = "text/html; charset=#{charset}"
+        context.response.write(bytes)
+      end
+      address = server.bind_tcp("127.0.0.1", 0)
+      spawn { server.listen }
+      begin
+        response = Crystalreleaser::Github::HttpTransport.new.request("GET", "http://127.0.0.1:#{address.port}/x", HTTP::Headers.new, nil)
+        response.body.to_slice.should eq(bytes)
+      ensure
+        server.close
+      end
+    end
+  end
+
   it "sends a request without a body" do
     with_server do |base, seen|
       Crystalreleaser::Github::HttpTransport.new.request("GET", "#{base}/repos/o/r", HTTP::Headers.new, nil).status.should eq(201)

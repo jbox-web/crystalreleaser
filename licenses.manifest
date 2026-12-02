@@ -29,6 +29,22 @@
 #   libyaml  License     github.com/yaml/libyaml        tag 0.2.5
 #   zlib     LICENSE     github.com/madler/zlib         tag v1.4
 #   musl     COPYRIGHT   git.musl-libc.org/cgit/musl    tag v1.2.6
+#
+# The windows binaries (cross strategy, zig 0.17.1) link another C runtime:
+# zig's mingw-w64 CRT and LLVM's libunwind, in place of musl and libgcc.
+# CONFIRMED on 2026-12-02 against the link line crystal 1.20.3 prints for
+# aarch64-windows-gnu with -Dwithout_iconv (the build flag that keeps the
+# LGPL libiconv out): -lz -luser32 -lcrypt32 -lcrypto -lssl -lyaml -lpcre2-8
+# -lgc -lntdll -liphlpapi -lmswsock -ladvapi32 -lshell32 -lole32 -lws2_32
+# -lkernel32, plus -lunwind (the builder) and -lbcrypt (.crystalreleaser.yml);
+# the other -l are Windows' own DLLs. Their static libraries come from MSYS2
+# (openssl 4.1.0 Apache-2.0, pcre2 10.49, zlib 1.4, gc 8.2.12) and libyaml
+# 0.2.5 built by scripts/windows-sysroot.sh. Their license files, verbatim
+# from zig 0.17.1:
+#   mingw-w64  lib/libc/mingw/COPYING     ZPL-2.1, parts public domain or BSD
+#   libunwind  lib/libunwind/LICENSE.TXT  Apache-2.0 WITH LLVM-exception
+# src/crystalreleaser/licenses.cr embeds those two in the windows binaries
+# only, and musl and libgcc everywhere else.
 clib    | openssl         | Apache-2.0
 clib    | pcre2           | licenses-upstream/pcre2.txt
 clib    | libyaml         | licenses-upstream/libyaml.txt
@@ -36,5 +52,7 @@ clib    | zlib            | licenses-upstream/zlib.txt
 clib    | boehm-gc        | Boehm-GC
 clib    | musl            | licenses-upstream/musl.txt
 clib    | libgcc          | GCC-runtime-exception
+clib    | mingw-w64       | licenses-upstream/mingw-w64.txt
+clib    | libunwind       | licenses-upstream/libunwind.txt
 runtime | crystal         | Apache-2.0
 project | crystalreleaser | LICENSE

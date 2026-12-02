@@ -101,10 +101,15 @@ jobs:
   # runs `crystalreleaser build --split --snapshot`, which builds the static
   # linux binaries with docker (arm64 through QEMU), then `release --merge
   # --snapshot --skip=publish`, which packages them: the two steps of
-  # release.yml, on one runner.
+  # release.yml, on one runner. The windows binaries are cross-compiled with
+  # zig on the same runner, against the sysroots of `mise
+  # release:windows-sysroot`, as the windows job of release.yml does.
   build_static_binaries:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      # Not a tool of mise.toml: only the windows builds need zig.
+      MISE_ZIG_VERSION: "0.17.1"
     steps:
       - name: Git checkout
         uses: actions/checkout@v7
@@ -120,15 +125,24 @@ jobs:
       - name: Setup mise
         uses: jdx/mise-action@v5
 
+      - name: Install zig
+        run: mise install zig
+
+      - name: Build the windows sysroots
+        run: mise release:windows-sysroot
+
       - name: Build static binaries
         run: mise release:static
 
       # An exit code of 0 says the binaries were linked, not that they start.
-      # The arm64 one runs through the QEMU handlers installed above.
+      # The arm64 one runs through the QEMU handlers installed above. The
+      # windows ones cannot run here: `file` says what was linked.
       - name: Run the binaries just built
         run: |
           dist/linux_amd64/crystalreleaser_linux_amd64/crystalreleaser --version
           dist/linux_arm64/crystalreleaser_linux_arm64/crystalreleaser --version
+          file dist/windows_amd64/crystalreleaser_windows_amd64/crystalreleaser.exe | grep -F 'PE32+ executable (console) x86-64'
+          file dist/windows_arm64/crystalreleaser_windows_arm64/crystalreleaser.exe | grep -F 'PE32+ executable (console) Aarch64'
 
   # The cross strategy end to end, which no other job reaches: `crystal build
   # --cross-compile` for linux/arm64, then `zig cc` against a musl sysroot
@@ -187,7 +201,7 @@ jobs:
           echo "CRYSTALRELEASER_WINDOWS_SYSROOT=$RUNNER_TEMP/windows-sysroot/clangarm64" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/windows-sysroot" && cd "$RUNNER_TEMP/windows-sysroot"
           while read -r sha package; do
-            curl -fsSL -o "$package" "https://repo.msys2.org/mingw/clangarm64/$package"
+            curl --retry 3 --retry-all-errors -fsSL -o "$package" "https://repo.msys2.org/mingw/clangarm64/$package"
             echo "$sha  $package" | sha256sum -c -
             tar --zstd -xf "$package"
           done <<'EOF'

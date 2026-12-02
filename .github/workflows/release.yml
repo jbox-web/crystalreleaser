@@ -1,7 +1,7 @@
 ---
 name: Release
 
-# crystalreleaser releases itself, split over three runners (see
+# crystalreleaser releases itself, split over four runners (see
 # docs/github-actions.md): each builds its share of .crystalreleaser.yml with
 # `build --split`, then one job merges and publishes. The tool is compiled
 # from the tagged sources on every runner (`mise dev:build`), so a release
@@ -162,8 +162,45 @@ jobs:
           name: dist-darwin-amd64
           path: dist/
 
+  # Both windows binaries, cross-compiled and linked with zig against the
+  # static libraries of scripts/windows-sysroot.sh (see .crystalreleaser.yml).
+  windows:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # Not a tool of mise.toml: only the windows builds need zig.
+      MISE_ZIG_VERSION: "0.17.1"
+    steps:
+      - name: Git checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup mise
+        uses: jdx/mise-action@v5
+
+      - name: Install zig
+        run: mise install zig
+
+      - name: Build crystalreleaser
+        run: mise dev:build
+
+      - name: Build the windows sysroots
+        run: mise release:windows-sysroot
+
+      - name: Build the windows binaries
+        run: bin/crystalreleaser build --split --clean --os windows
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-windows
+          path: dist/
+
   release:
-    needs: [linux, darwin_arm64, darwin_amd64]
+    needs: [linux, darwin_arm64, darwin_amd64, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:

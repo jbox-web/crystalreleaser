@@ -85,6 +85,46 @@ describe Crystalreleaser::Context do
     end
   end
 
+  # artifacts.json travels from a split runner to the one that merges: a
+  # windows runner wrote dist\toy_windows_arm64\toy.exe there, which no
+  # linux or macOS merge can open. Windows reads "/" as well.
+  it "stores the paths of artifacts with / whatever the system writes" do
+    Crystalreleaser::Context.relative_path(Path.windows("C:\\p\\dist\\toy_windows_arm64\\toy.exe"), Path.windows("C:\\p"))
+      .should eq("dist/toy_windows_arm64/toy.exe")
+    Crystalreleaser::Context.relative_path(Path.posix("/p/dist/toy_linux_amd64/toy"), Path.posix("/p"))
+      .should eq("dist/toy_linux_amd64/toy")
+  end
+
+  # File.expand_path writes "\\" on windows: a check against "#{dir}/" never
+  # matched there, so dist/ could be archived and a split folder looked empty.
+  it "tells whether a path is inside a folder, with either separator" do
+    Crystalreleaser::Context.inside?(Path.windows("C:\\p\\dist\\toy.exe"), Path.windows("C:\\p\\dist")).should be_true
+    Crystalreleaser::Context.inside?(Path.windows("C:\\p\\distant\\toy.exe"), Path.windows("C:\\p\\dist")).should be_false
+    Crystalreleaser::Context.inside?(Path.windows("C:\\p\\dist"), Path.windows("C:\\p\\dist")).should be_false
+    Crystalreleaser::Context.inside?(Path.posix("/p/dist/toy"), Path.posix("/p/dist")).should be_true
+    Crystalreleaser::Context.inside?(Path.posix("/p/distant/toy"), Path.posix("/p/dist")).should be_false
+  end
+
+  # The project path inside a container, or nil when the path is not under
+  # the project. On windows a path on another drive has no relative form:
+  # relative_to gave it back whole, and /src/D:/out/toy went unnoticed.
+  it "gives the path under the project, nil outside it, another drive included" do
+    Crystalreleaser::Context.project_relative(Path.windows("C:\\p\\dist\\toy"), Path.windows("C:\\p")).should eq("dist/toy")
+    Crystalreleaser::Context.project_relative(Path.windows("D:\\out\\toy"), Path.windows("C:\\p")).should be_nil
+    Crystalreleaser::Context.project_relative(Path.windows("C:\\out\\toy"), Path.windows("C:\\p")).should be_nil
+    Crystalreleaser::Context.project_relative(Path.posix("/p/dist/toy"), Path.posix("/p")).should eq("dist/toy")
+    Crystalreleaser::Context.project_relative(Path.posix("/out/toy"), Path.posix("/p")).should be_nil
+  end
+
+  # A member name of an archive, under its dst folder: "/" whatever the
+  # system, or a windows run would write completions\\toy.bash into a tar.
+  it "names an archive member under its dst with /" do
+    Crystalreleaser::Context.member_path("completions", Path.windows("C:\\p\\extra\\bash\\toy.bash"), Path.windows("C:\\p\\extra"))
+      .should eq("completions/bash/toy.bash")
+    Crystalreleaser::Context.member_path("completions", Path.posix("/p/extra/bash/toy.bash"), Path.posix("/p/extra"))
+      .should eq("completions/bash/toy.bash")
+  end
+
   it "resolves paths under the dist directory of the project" do
     Fixture.project(config: "dist: out\n") do |project|
       spec_context(project).dist_path("toy_linux_amd64", "toy")

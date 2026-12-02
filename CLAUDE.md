@@ -25,6 +25,25 @@ cryptography by hand was ruled out. The key and its passphrase never go
 through an argument or the log: keep it so. `spec/fixtures/gpg/` holds keys
 generated for the specs, never a real one.
 
+## Built without iconv, and run on Windows too
+
+The released binaries are compiled with `-Dwithout_iconv`
+(.crystalreleaser.yml): on windows iconv would be MSYS2's LGPL libiconv,
+linked statically. Under that flag any text conversion of the stdlib raises
+`NotImplementedError`, reading an IO set to another encoding than UTF-8
+included.
+Never add code that converts an encoding, and read HTTP bodies the way
+`src/crystalreleaser/github/http_transport.cr` does. `mise dev:spec` does not
+compile with the flag: a new use of an encoding passes the specs and breaks
+the release binary.
+
+The tool runs on a Windows host, where `File.expand_path` and `Path#to_s`
+write `\`. A path that is stored, compared or written into an archive goes
+through the helpers of `src/crystalreleaser/context.cr` (`relative_path`,
+`project_relative`, `inside?`, `member_path`), never through a string check
+against `"#{dir}/"`. No CI job runs on Windows: such a regression only shows
+in a Windows VM.
+
 ## The canonical templates live outside this repository
 
 `mise.toml`, `.github/workflows/ci.yml`, `Brewfile`,
@@ -53,10 +72,15 @@ there are only these:
   - `release:static` carries a `timeout`.
   - `DEFAULT_COMPILE_OPTS_RELEASE` and `COMPILE_OPTS_RELEASE` removed with
     `release:build`, their only user.
+  - `release:windows-sysroot` added: runs `scripts/windows-sysroot.sh`,
+    which builds the sysroots/ of the windows binaries (MSYS2 packages pinned
+    by sha256, libyaml compiled with zig).
 - `.github/workflows/ci.yml` — the header and the comment of
   `build_static_binaries` say that the release path is crystalreleaser
   itself, without the Makefile.release / docker-bake.hcl chain of the template.
-  That job also runs the two binaries it built (`--version`). The macOS test
+  That job also runs the two binaries it built (`--version`), and builds the
+  windows ones with zig against `mise release:windows-sysroot` (checked with
+  `file`: they cannot run there). The macOS test
   jobs install `openssl@4`, and require it with `otool` and `cc` in
   `SPEC_REQUIRE_TOOLS`: the darwin libraries check is tried on a binary
   linked to it. A `test_cross`
@@ -68,7 +92,8 @@ there are only these:
   with the system tools, sign .rpm packages with gpg, and a missing tool must
   fail rather than leave them pending.
 - `.github/workflows/release.yml` has no canonical template: it is the
-  split/merge release of docs/github-actions.md, building the tool from source.
+  split/merge release of docs/github-actions.md, building the tool from source,
+  with a `windows` job that cross-compiles the windows binaries with zig.
 - `Brewfile` — `gettext` removed, `cask 'docker'` uncommented with a comment
   of its own (the docker build strategy, not `docker buildx bake`), the
   commented `ollama` example dropped, `openssl@4` and `pkgconf` added: the release builds
@@ -84,7 +109,9 @@ The static Linux binary embeds the notices listed in `licenses.manifest`
 gitignored; `licenses.manifest`, `licenses-spdx/` (license texts shared by
 SPDX id) and `licenses-upstream/` (the own license file of each library whose
 license asks for its copyright notice: never the SPDX template, whose
-copyright line is a blank) are tracked. The clib list
+copyright line is a blank) are tracked. The C runtime differs by system:
+`src/crystalreleaser/licenses.cr` embeds mingw-w64 and libunwind in the
+windows binaries only, musl and libgcc everywhere else. The clib list
 was checked against this binary's own static link line (see the manifest
 header); re-check it whenever a stdlib module with a C library is added.
 

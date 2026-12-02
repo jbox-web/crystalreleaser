@@ -23,9 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   symbolic links.
 - The aqua entry lists bare binary names, read from a non-windows archive
   when there is one: aqua looks for `<name>.exe` itself on windows.
+- crystalreleaser itself is released for windows/amd64 and windows/arm64
+  (zip archives), cross-compiled with zig against the static libraries of
+  `scripts/windows-sysroot.sh` (`mise release:windows-sysroot`). Each binary
+  embeds the notices of its own C runtime only: mingw-w64 and libunwind on
+  windows, musl and libgcc elsewhere.
 
 ### Changed
 
+- crystalreleaser's own binaries are built with `-Dwithout_iconv`: on
+  windows iconv would be the LGPL libiconv, linked statically. GitHub's
+  responses are read as UTF-8, whatever charset they announce: the stdlib's
+  conversion needs iconv.
 - A windows platform is no longer skipped: a configuration that declares
   one must now give it `strategy: cross` and a `cross.sysroot`, keep
   `cross.linker: zig`, and drop `static: true`; `check` refuses it otherwise,
@@ -40,6 +49,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The cross builds of one program no longer share crystal's cache: two
   platforms compiled at the same time took each other's object. Each has
   its own cache, outside crystal's, which crystal prunes.
+- crystalreleaser compiles for windows: the docker strategy bound the POSIX
+  `getuid`/`getgid`, which windows lacks. On a windows host the docker
+  builds run as root, which can write the volumes of any image.
+- On windows, a `dist` on another drive than the project is refused for the
+  docker strategy, as a `dist` outside the project already was.
+- On a windows host, paths are written and compared with "/": the paths of
+  artifacts.json (a split build made there could not be merged elsewhere),
+  the archive members under a `dst`, the path of the build in the docker
+  container, and the checks that keep dist/ out of archives and a merge
+  inside its split folder.
 
 ## [0.4.0] - 2026-11-18
 

@@ -20,6 +20,20 @@ module Crystalreleaser
       {% names = `ls -1 "#{dir.id}" 2>/dev/null || true`.stringify.lines.reject(&.empty?) %}
       {% raise "licenses/ is missing or empty: run `mise dev:licenses` before compiling" if names.empty? %}
 
+      # The C runtime differs by system (see licenses.manifest): zig's
+      # mingw-w64 CRT and LLVM's libunwind in the windows binaries, musl and
+      # libgcc in all the others (the manifest has a single list for linux and
+      # darwin). Each binary carries the notices of its own only. A name
+      # missing from the harvest fails the build, on every system: the specs
+      # never compile the windows side.
+      {% windows_runtime = ["mingw-w64.txt", "libunwind.txt"] %}
+      {% other_runtime = ["musl.txt", "clib-GCC-runtime-exception.txt"] %}
+      {% for name in windows_runtime + other_runtime %}
+        {% raise "licenses/#{name.id} is missing: licenses.cr filters it by system, check licenses.manifest" unless names.includes?(name) %}
+      {% end %}
+      {% left_out = flag?(:windows) ? other_runtime : windows_runtime %}
+      {% names = names.reject { |name| left_out.includes?(name) } %}
+
       # File name => notice text, sorted by file name.
       FILES = {
         {% for name in names.sort %}

@@ -2,6 +2,7 @@
 /docs/api/
 /lib/
 /dist/
+/sysroots/
 
 # kcov report and spec binary written by `mise dev:coverage`.
 /coverage/

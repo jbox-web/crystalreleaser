@@ -48,9 +48,22 @@ module Crystalreleaser
           client.read_timeout = 5.minutes
           # Without it an upload to a stalled connection never ends.
           client.write_timeout = 5.minutes
-          response = client.exec(method, uri.request_target, headers, one_shot(headers, body))
-          Response.new(response.status_code, response.headers, response.body)
+          client.exec(method, uri.request_target, headers, one_shot(headers, body)) do |response|
+            Response.new(response.status_code, response.headers, read_body(response))
+          end
         end
+      end
+
+      # The body as it came, read as UTF-8, whatever charset Content-Type
+      # announces: GitHub's API speaks nothing else, and the stdlib's decoding
+      # of a charset needs iconv, which crystalreleaser is built without
+      # (-Dwithout_iconv: any value but a lowercase "utf-8" then raised
+      # NotImplementedError). Setting UTF-8 again drops the decoder the stdlib
+      # prepared before anything is read.
+      private def read_body(response : HTTP::Client::Response) : String
+        io = response.body_io? || return ""
+        io.set_encoding("UTF-8")
+        io.gets_to_end
       end
 
       # A text body is given its length here: the stdlib only sets it for a

@@ -36,6 +36,12 @@ macOS runners it takes the native platform matching the runner and leaves the
 rest. `--os`/`--arch` override this choice when a runner should take a precise
 share.
 
+Windows binaries (`strategy: cross`, see the README) are built by a runner
+that has zig and the sysroot: crystalreleaser's own
+[release.yml](../.github/workflows/release.yml) gives them a job of their own
+on `ubuntu-24.04`, which installs zig, builds the sysroot and runs `build
+--split --os windows`. A runner without them leaves windows to another one.
+
 ```yaml
 name: Release
 

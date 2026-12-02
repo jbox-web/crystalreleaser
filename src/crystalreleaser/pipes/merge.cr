@@ -64,7 +64,7 @@ module Crystalreleaser
       # artifacts.json comes from another machine: it only gets to name
       # files of its own folder, which are then made executable.
       private def check_file(artifact : Artifact, file : String, name : String, folder : String) : Nil
-        raise BuildError.new("#{name}: #{artifact.path} is outside this split build") unless file.starts_with?("#{folder}/")
+        raise BuildError.new("#{name}: #{artifact.path} is outside this split build") unless Context.inside?(Path[file], Path[folder])
         # The check above is on the text of the path: a link inside the
         # folder may lead anywhere, and chmod follows it.
         raise BuildError.new("#{name}: #{artifact.path} is a symbolic link") if File.symlink?(file)

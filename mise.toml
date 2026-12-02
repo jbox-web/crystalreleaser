@@ -191,6 +191,13 @@ run = "cp $HOME/.local/share/mise/installs/crystal/{{tools.crystal.version}}/emb
 # release itself. --allow-missing: one machine never builds every platform.
 # Bounded like the dev tasks: an emulated compilation that hangs would
 # otherwise hold the runner until the timeout of the job.
+# The static libraries the windows binaries link with zig, into sysroots/
+# (see .crystalreleaser.yml). Needs zig: MISE_ZIG_VERSION=0.17.1.
+[tasks."release:windows-sysroot"]
+description = "Build the sysroots of the windows binaries"
+timeout = "600s"
+run = "bash scripts/windows-sysroot.sh"
+
 [tasks."release:static"]
 description = "Build static binaries with crystalreleaser itself"
 depends = ["dev:build"]

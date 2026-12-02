@@ -187,10 +187,10 @@ module Crystalreleaser
           matches.each do |match|
             parent = File.dirname(match)
             files_under(ctx, match, index).each do |file|
-              next if file == dist || file.starts_with?("#{dist}/")
+              next if file == dist || Context.inside?(Path[file], Path[dist])
               relative =
                 if dst = spec.dst
-                  File.join(dst, Path[file].relative_to(parent).to_s)
+                  Context.member_path(dst, Path[file], Path[parent])
                 else
                   ctx.relative(file)
                 end
@@ -216,7 +216,7 @@ module Crystalreleaser
         end
         return [path] unless File.directory?(path)
         real = File.realpath(path)
-        if ancestors.any? { |ancestor| ancestor == real || ancestor.starts_with?("#{real}/") }
+        if ancestors.any? { |ancestor| ancestor == real || Context.inside?(Path[ancestor], Path[real]) }
           raise PackageError.new("archives[#{index}].files: #{ctx.relative(path)} is a symbolic link to a directory that contains it")
         end
         ancestors.push(real)

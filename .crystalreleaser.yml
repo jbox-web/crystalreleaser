@@ -1,7 +1,7 @@
 # crystalreleaser releases itself (dogfooding). Used by:
 #   - `mise release:static` (CI, every push): build --split --snapshot, then
 #     release --merge --snapshot --skip=publish
-#   - .github/workflows/release.yml (tag v*): build --split on three runners,
+#   - .github/workflows/release.yml (tag v*): build --split on four runners,
 #     then release --merge
 version: 1
 project_name: crystalreleaser
@@ -12,7 +12,10 @@ builds:
     # Single-threaded on purpose: the parallel builds are child processes,
     # which fibers on one thread wait for just as well (measured: 6 builds in
     # 12.0 s either way), and -Dpreview_mt only brought its own failures.
-    flags: [--release, --no-debug]
+    # -Dwithout_iconv: on windows iconv would be MSYS2's libiconv, LGPL,
+    # linked statically. The tool needs no conversion: the GitHub transport
+    # reads every response as UTF-8 (src/crystalreleaser/github/http_transport.cr).
+    flags: [--release, --no-debug, -Dwithout_iconv]
     env:
       # Read by src/crystalreleaser/version.cr at compile time.
       - CRYSTALRELEASER_VERSION={{ .Version }}
@@ -37,9 +40,25 @@ builds:
       - os: darwin
         arch: amd64
         strategy: native
+      - os: windows
+        arch: amd64
+        strategy: cross
+      - os: windows
+        arch: arm64
+        strategy: cross
     # No docker section: the linux binaries are built in the image
     # crystalreleaser generates, alpine:3.24 with Alpine's own Crystal and
     # the static libraries of licenses.manifest.
+    #
+    # The windows binaries are cross-compiled and linked with zig against
+    # the static libraries scripts/windows-sysroot.sh puts in sysroots/
+    # (`mise release:windows-sysroot`). A runner without them leaves windows
+    # to another one. The static OpenSSL of windows needs bcrypt, which
+    # crystal does not list.
+    cross:
+      linker: zig
+      sysroot: "sysroots/{{ .Os }}-{{ .Arch }}"
+      link_flags: [-lbcrypt]
 
 # The binary embeds its third-party notices (licenses/), which must be
 # assembled before compiling. Before hooks run on every runner of a split
@@ -51,6 +70,8 @@ before:
 archives:
   - id: default
     formats: [tar.gz]
+    format_overrides:
+      - { os: windows, formats: [zip] }
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE

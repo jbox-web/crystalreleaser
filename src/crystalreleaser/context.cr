@@ -239,7 +239,36 @@ module Crystalreleaser
 
     # `path` relative to the project directory, as stored in artifacts.
     def relative(path : String) : String
-      Path[path].relative_to(@dir).to_s
+      Context.relative_path(Path[path], Path[@dir])
+    end
+
+    # With "/" on every system: artifacts.json travels from a split runner to
+    # the one that merges, and a windows path (dist\toy\toy.exe) opens
+    # nowhere else, while windows reads "/" as well.
+    def self.relative_path(path : Path, dir : Path) : String
+      path.relative_to(dir).to_posix.to_s
+    end
+
+    # `path` under `dir`, with "/", or nil when it is not under it. A windows
+    # path on another drive has no relative form at all (relative_to? gives
+    # nil, relative_to gave it back whole).
+    def self.project_relative(path : Path, dir : Path) : String?
+      relative = path.relative_to?(dir) || return
+      return if relative.anchor || relative.parts.first? == ".."
+      relative.to_posix.to_s
+    end
+
+    # Whether `path` is under `dir`, `dir` itself excluded. Compared with "/":
+    # File.expand_path writes "\" on windows, where a check against
+    # "#{dir}/" never matched.
+    def self.inside?(path : Path, dir : Path) : Bool
+      path.to_posix.to_s.starts_with?("#{dir.to_posix.to_s.rchop('/')}/")
+    end
+
+    # The name of an archive member under its `dst` folder: `file` relative
+    # to `parent`, joined with "/" whatever the system.
+    def self.member_path(dst : String, file : Path, parent : Path) : String
+      Path.posix(dst).join(file.relative_to(parent).to_posix).to_s
     end
   end
 end

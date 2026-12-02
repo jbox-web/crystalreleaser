@@ -4,7 +4,9 @@ describe Crystalreleaser::Licenses do
   # The list follows licenses.manifest: the upstream text of each library
   # whose license carries a copyright line of its own, one grouped file per
   # SPDX id for the others, plus the project's own LICENSE. An empty or
-  # partial list means the harvest did not run before compilation.
+  # partial list means the harvest did not run before compilation. The
+  # specs never run on windows: this is the list of the other binaries,
+  # without the C runtime of the windows ones (mingw-w64, libunwind).
   it "embeds the notices of the manifest plus the project license" do
     Crystalreleaser::Licenses::FILES.keys.should eq([
       "clib-Apache-2.0.txt",

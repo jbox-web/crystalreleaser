@@ -32,7 +32,7 @@ describe Crystalreleaser::Builders::Docker do
       builder = Crystalreleaser::Builders::Docker.new(ctx.host)
       key = project_key(project)
 
-      builder.command(build, platform, ctx, 1000_u32, 1001_u32).should eq([
+      builder.command(build, platform, ctx, {1000_u32, 1001_u32}).should eq([
         "docker", "run", "--rm", "--platform", "linux/arm64",
         "--user", "1000:1001",
         "-v", "#{project.dir}:/src", "-w", "/src",
@@ -43,6 +43,25 @@ describe Crystalreleaser::Builders::Docker do
         "--entrypoint", "sh", "crystalreleaser-build-#{key}-toy-arm64", "-c",
         "shards install && rm -f shard.lock && " \
         "crystal build src/toy.cr -o /src/dist/toy_linux_arm64/toy --release --static",
+      ])
+    end
+  end
+
+  # A windows host has no POSIX user to hand dist/ and the volumes to:
+  # Docker Desktop runs the linux containers in a machine of its own, where
+  # ownership means nothing to the host. The build runs as root there, which
+  # every image can write its volumes as, whatever its own USER.
+  it "runs as root on a windows host" do
+    Crystalreleaser::Builders::Docker.user_ids(windows: true).should eq({0_u32, 0_u32})
+  end
+
+  it "hands the volumes to the build's user, then builds as that user" do
+    Fixture.project(config: CONFIG) do |project|
+      ctx, build, platform = docker_context(project)
+      builder = Crystalreleaser::Builders::Docker.new(ctx.host)
+      builder.commands(build, platform, ctx, {1000_u32, 1001_u32}).should eq([
+        builder.prepare_command(build, platform, ctx, {1000_u32, 1001_u32}),
+        builder.command(build, platform, ctx, {1000_u32, 1001_u32}),
       ])
     end
   end
@@ -66,7 +85,7 @@ describe Crystalreleaser::Builders::Docker do
     Fixture.project(config: CONFIG) do |project|
       ctx, build, platform = docker_context(project)
       builder = Crystalreleaser::Builders::Docker.new(ctx.host)
-      builder.command(build, platform, ctx, 1_u32, 1_u32).join(' ').should_not contain("1.2.3-rc.1")
+      builder.command(build, platform, ctx, {1_u32, 1_u32}).join(' ').should_not contain("1.2.3-rc.1")
       builder.environment(build, platform, ctx).should eq({"TOY_VERSION" => "1.2.3-rc.1"})
     end
   end
@@ -88,7 +107,7 @@ describe Crystalreleaser::Builders::Docker do
     Fixture.project(config: CONFIG) do |project|
       ctx, build, platform = docker_context(project)
       key = project_key(project)
-      Crystalreleaser::Builders::Docker.new(ctx.host).prepare_command(build, platform, ctx, 1000_u32, 1001_u32).should eq([
+      Crystalreleaser::Builders::Docker.new(ctx.host).prepare_command(build, platform, ctx, {1000_u32, 1001_u32}).should eq([
         "docker", "run", "--rm", "--platform", "linux/arm64",
         "-v", "crystalreleaser-cache-arm64-#{key}:/cache", "-v", "crystalreleaser-lib-arm64-#{key}-toy:/lib-cache",
         "--entrypoint", "chown", "crystalreleaser-build-#{key}-toy-arm64", "-R", "1000:1001", "/cache", "/lib-cache",
@@ -100,7 +119,7 @@ describe Crystalreleaser::Builders::Docker do
     config = CONFIG + "\n    docker:\n      platform_flag: false\n      shards_install: false\n      image: my/crystal:{{ .Arch }}\n"
     Fixture.project(config: config) do |project|
       ctx, build, platform = docker_context(project)
-      command = Crystalreleaser::Builders::Docker.new(ctx.host).command(build, platform, ctx, 1_u32, 1_u32)
+      command = Crystalreleaser::Builders::Docker.new(ctx.host).command(build, platform, ctx, {1_u32, 1_u32})
       command.should_not contain("--platform")
       command[-3].should eq("my/crystal:arm64")
       command.last.should eq("crystal build src/toy.cr -o /src/dist/toy_linux_arm64/toy --release --static")
@@ -142,7 +161,7 @@ describe Crystalreleaser::Builders::Docker do
         builder.image_command(build, platform, ctx, "/empty").should eq([
           "docker", "build", "--platform", "linux/arm64", "-t", tag, "-f", "/empty/Dockerfile", "/empty",
         ])
-        builder.command(build, platform, ctx, 1_u32, 1_u32)[-3].should eq(tag)
+        builder.command(build, platform, ctx, {1_u32, 1_u32})[-3].should eq(tag)
       end
     end
 
@@ -150,7 +169,7 @@ describe Crystalreleaser::Builders::Docker do
       Fixture.project(config: CONFIG + "\n    docker:\n      image: my/crystal:{{ .Arch }}\n") do |project|
         ctx, build, platform = docker_context(project)
         builder = Crystalreleaser::Builders::Docker.new(ctx.host)
-        builder.command(build, platform, ctx, 1_u32, 1_u32)[-3].should eq("my/crystal:arm64")
+        builder.command(build, platform, ctx, {1_u32, 1_u32})[-3].should eq("my/crystal:arm64")
         builder.builds_image?(build).should be_false
       end
     end
@@ -175,9 +194,9 @@ describe Crystalreleaser::Builders::Docker do
           "docker", "build", "--platform", "linux/arm64", "-t", tag, "--target", "toolchain",
           "-f", project.path("build/Dockerfile"), "/empty",
         ])
-        command = builder.command(build, platform, ctx, 1_u32, 1_u32)
+        command = builder.command(build, platform, ctx, {1_u32, 1_u32})
         command[-3].should eq(tag)
-        builder.prepare_command(build, platform, ctx, 1_u32, 1_u32)[-5].should eq(tag)
+        builder.prepare_command(build, platform, ctx, {1_u32, 1_u32})[-5].should eq(tag)
       end
     end
 
@@ -204,7 +223,7 @@ describe Crystalreleaser::Builders::Docker do
     config = CONFIG.sub("flags: [--release]", %(flags: ["-Dfoo bar"]))
     Fixture.project(config: config) do |project|
       ctx, build, platform = docker_context(project)
-      Crystalreleaser::Builders::Docker.new(ctx.host).command(build, platform, ctx, 1_u32, 1_u32).last
+      Crystalreleaser::Builders::Docker.new(ctx.host).command(build, platform, ctx, {1_u32, 1_u32}).last
         .should end_with(%(-o /src/dist/toy_linux_arm64/toy '-Dfoo bar' --static))
     end
   end
