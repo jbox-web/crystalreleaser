@@ -160,6 +160,21 @@ binaries meet all three: see `scripts/windows-sysroot.sh` and its
   when `HTTP::Client` reads a response whose `Content-Type` announces a
   charset other than a lowercase `utf-8`.
 
+crystal picks the bindings of a C library, OpenSSL above all, from the
+version `pkg-config` gives, and `pkg-config` answers for the build machine.
+A cross build therefore puts the `.pc` folders of the sysroot first in
+`PKG_CONFIG_PATH` for the compilation: the sysroot answers for the libraries
+it describes, the build machine for the others. They are looked for under
+`lib`, `usr/lib`, `usr/lib/<triple>`, `usr/lib64`, `usr/local/lib`,
+`usr/share`, `usr/libdata` and `usr/local/libdata`, each with `pkgconfig`.
+Both sysroots above hold these files; one made of `.a` files alone leaves
+every version to the build machine, whose OpenSSL may not be the one that
+gets linked (`--verbose` says so). A `PKG_CONFIG_PATH` set in `env:` stays
+ahead of the sysroot. The programs a `run` macro compiles for the build
+machine (ECR templates, for instance) see the same folders: fine for what
+the stdlib runs, but such a program that itself links OpenSSL would read
+the sysroot's version.
+
 Each platform of a cross build compiles in a crystal cache of its own, under
 `$XDG_CACHE_HOME/crystalreleaser/crystal` (`~/.cache` by default): crystal
 keeps one cache per main file whatever the target, which two platforms

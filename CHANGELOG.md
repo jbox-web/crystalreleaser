@@ -58,6 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The cross builds of one program no longer share crystal's cache: two
   platforms compiled at the same time took each other's object. Each has
   its own cache, outside crystal's, which crystal prunes.
+- A cross build compiled against the versions of the build machine's C
+  libraries, not the sysroot's: crystal reads them from `pkg-config`, which
+  picked for instance the OpenSSL bindings of Homebrew or of the CI runner
+  for a binary linked to the sysroot's OpenSSL. The `.pc` files of the
+  sysroot are now searched first.
 - crystalreleaser compiles for windows: the docker strategy bound the POSIX
   `getuid`/`getgid`, which windows lacks. On a windows host the docker
   builds run as root, which can write the volumes of any image.

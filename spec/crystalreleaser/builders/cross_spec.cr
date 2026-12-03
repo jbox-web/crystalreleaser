@@ -77,6 +77,103 @@ describe Crystalreleaser::Builders::Cross do
     end
   end
 
+  # crystal picks the bindings of a C library from the version pkg-config
+  # gives (OpenSSL above all), and pkg-config answers for the build machine:
+  # a binary was compiled for the host's OpenSSL and linked to the sysroot's
+  # (observed: 4.1.0 declared from Homebrew, 3.5.10 linked from Alpine). The
+  # .pc files of the sysroot are searched first; a library the sysroot does
+  # not describe is still answered by the host, as before.
+  it "has pkg-config read the sysroot's .pc files first, then what it read before" do
+    Fixture.project(config: CONFIG) do |project|
+      sysroot = project.path("sysroot")
+      config = CONFIG.sub("/opt/sysroots/{{ .Os }}-{{ .Arch }}", sysroot)
+      project.write(".crystalreleaser.yml", config)
+      project.write("sysroot/usr/lib/pkgconfig/libcrypto.pc", "Version: 3.5.10\n")
+      project.write("sysroot/lib/pkgconfig/zlib.pc", "Version: 1.4\n")
+      cross = Crystalreleaser::Builders::Cross.new(Crystalreleaser::Host.new("linux", "amd64", musl: false))
+
+      ctx = spec_context(project, env: {"HOME" => "/home/me"})
+      build = ctx.config.builds.first
+      cross.compile_env(build, build.platforms.first, ctx)["PKG_CONFIG_PATH"]
+        .should eq("#{sysroot}/lib/pkgconfig:#{sysroot}/usr/lib/pkgconfig")
+
+      ctx = spec_context(project, env: {"HOME" => "/home/me", "PKG_CONFIG_PATH" => "/opt/homebrew/opt/openssl@4/lib/pkgconfig"})
+      cross.compile_env(build, build.platforms.first, ctx)["PKG_CONFIG_PATH"]
+        .should eq("#{sysroot}/lib/pkgconfig:#{sysroot}/usr/lib/pkgconfig:/opt/homebrew/opt/openssl@4/lib/pkgconfig")
+    end
+  end
+
+  # FreeBSD keeps its .pc files under libdata, Debian and Ubuntu under the
+  # target's own folder, Fedora under lib64.
+  it "finds the .pc files where FreeBSD, Debian and Fedora keep them" do
+    Fixture.project(config: CONFIG) do |project|
+      sysroot = project.path("sysroot")
+      project.write(".crystalreleaser.yml", CONFIG.sub("/opt/sysroots/{{ .Os }}-{{ .Arch }}", sysroot).sub("static: true", "static: false"))
+      %w[usr/libdata/pkgconfig usr/local/libdata/pkgconfig usr/lib/aarch64-linux-gnu/pkgconfig usr/lib64/pkgconfig].each do |dir|
+        project.write("sysroot/#{dir}/libcrypto.pc", "Version: 3.5.10\n")
+      end
+      # Another target's folder is not this build's.
+      project.write("sysroot/usr/lib/x86_64-linux-gnu/pkgconfig/libcrypto.pc", "Version: 3.5.10\n")
+      ctx = spec_context(project, env: {"HOME" => "/home/me"})
+      build = ctx.config.builds.first
+      Crystalreleaser::Builders::Cross.new(ctx.host).compile_env(build, build.platforms.first, ctx)["PKG_CONFIG_PATH"].should eq([
+        "#{sysroot}/usr/lib/aarch64-linux-gnu/pkgconfig", "#{sysroot}/usr/lib64/pkgconfig",
+        "#{sysroot}/usr/libdata/pkgconfig", "#{sysroot}/usr/local/libdata/pkgconfig",
+      ].join(':'))
+    end
+  end
+
+  # What the configuration asks for wins: its PKG_CONFIG_PATH stays ahead of
+  # the sysroot, and only the inherited one goes behind.
+  it "keeps a PKG_CONFIG_PATH of the configuration ahead of the sysroot" do
+    Fixture.project(config: CONFIG) do |project|
+      sysroot = project.path("sysroot")
+      config = CONFIG.sub("/opt/sysroots/{{ .Os }}-{{ .Arch }}", sysroot)
+        .sub("flags: [--release]", "flags: [--release]\n    env:\n      - PKG_CONFIG_PATH=/opt/custom/lib/pkgconfig")
+      project.write(".crystalreleaser.yml", config)
+      project.write("sysroot/usr/lib/pkgconfig/libcrypto.pc", "Version: 3.5.10\n")
+      ctx = spec_context(project, env: {"HOME" => "/home/me", "PKG_CONFIG_PATH" => "/host"})
+      build = ctx.config.builds.first
+      Crystalreleaser::Builders::Cross.new(ctx.host).compile_env(build, build.platforms.first, ctx)["PKG_CONFIG_PATH"]
+        .should eq("/opt/custom/lib/pkgconfig:#{sysroot}/usr/lib/pkgconfig")
+    end
+  end
+
+  it "skips a pkgconfig folder it cannot list, as linking only needs the libraries" do
+    Fixture.project(config: CONFIG) do |project|
+      sysroot = project.path("sysroot")
+      project.write(".crystalreleaser.yml", CONFIG.sub("/opt/sysroots/{{ .Os }}-{{ .Arch }}", sysroot))
+      project.write("sysroot/usr/lib/pkgconfig/libcrypto.pc", "Version: 3.5.10\n")
+      project.write("sysroot/lib/pkgconfig/zlib.pc", "Version: 1.4\n")
+      File.chmod(project.path("sysroot/lib/pkgconfig"), 0o000)
+      begin
+        ctx = spec_context(project, env: {"HOME" => "/home/me"})
+        build = ctx.config.builds.first
+        Crystalreleaser::Builders::Cross.new(ctx.host).compile_env(build, build.platforms.first, ctx)["PKG_CONFIG_PATH"]
+          .should eq("#{sysroot}/usr/lib/pkgconfig")
+      ensure
+        File.chmod(project.path("sysroot/lib/pkgconfig"), 0o755)
+      end
+    end
+  end
+
+  it "leaves pkg-config alone when the sysroot has no .pc file" do
+    Fixture.project(config: CONFIG) do |project|
+      sysroot = project.path("sysroot")
+      project.write(".crystalreleaser.yml", CONFIG.sub("/opt/sysroots/{{ .Os }}-{{ .Arch }}", sysroot))
+      project.write("sysroot/usr/lib/libgc.a", "")
+      project.write("sysroot/lib/pkgconfig/.keep", "")
+      cross = Crystalreleaser::Builders::Cross.new(Crystalreleaser::Host.new("linux", "amd64", musl: false))
+
+      ctx = spec_context(project, env: {"HOME" => "/home/me"})
+      build = ctx.config.builds.first
+      cross.compile_env(build, build.platforms.first, ctx).has_key?("PKG_CONFIG_PATH").should be_false
+
+      ctx = spec_context(project, env: {"HOME" => "/home/me", "PKG_CONFIG_PATH" => "/host"})
+      cross.compile_env(build, build.platforms.first, ctx)["PKG_CONFIG_PATH"].should eq("/host")
+    end
+  end
+
   it "extracts the libraries of the link command crystal prints" do
     output = <<-TEXT
       Using compiled compiler at .build/crystal
@@ -207,6 +304,33 @@ describe Crystalreleaser::Builders::Cross do
       path = Crystalreleaser::Builders::Cross.new(ctx.host).build(build, build.platforms.first, ctx)
       description = Crystalreleaser::Builders.describe(path.to_s).should_not be_nil
       Crystalreleaser::Builders.file_warnings(description, "linux", "arm64", static: true).should be_empty
+    end
+  end
+
+  # The build machine is made to announce an OpenSSL no sysroot has: the
+  # binary must be compiled for the version the sysroot's own libcrypto.pc
+  # gives, which is the library it is linked to.
+  it "compiles for the sysroot's OpenSSL, not the build machine's", tags: "cross" do
+    sysroot = ENV["CRYSTALRELEASER_SYSROOT"]? || fail("set CRYSTALRELEASER_SYSROOT to a linux-arm64 musl sysroot")
+    pc = Crystalreleaser::Builders::Cross.pkg_config_locations("aarch64-linux-musl")
+      .map { |dir| File.join(sysroot, dir, "libcrypto.pc") }.find { |file| File.exists?(file) } ||
+         fail("no libcrypto.pc in #{sysroot}")
+    version = File.read_lines(pc).find!(&.starts_with?("Version:")).lchop("Version:").strip
+    Fixture.project(config: CONFIG.sub("/opt/sysroots/{{ .Os }}-{{ .Arch }}", sysroot).sub("[--release]", "[]")) do |project|
+      project.write("src/toy.cr", "require \"openssl\"\nputs \"openssl-bindings=\#{LibCrypto::OPENSSL_VERSION}\"\n")
+      %w[libcrypto libssl].each do |name|
+        project.write("host-pc/#{name}.pc", "Name: #{name}\nDescription: the build machine's\nVersion: 3.0.0\nLibs: -l#{name.lchop("lib")}\n")
+      end
+      env = ENV.to_h.merge({"PKG_CONFIG_PATH" => project.path("host-pc")})
+      ctx = spec_context(project, Crystalreleaser::Host.current, env: env)
+      build = ctx.config.builds.first
+      path = Crystalreleaser::Builders::Cross.new(ctx.host).build(build, build.platforms.first, ctx)
+      # Read as bytes: a binary is no UTF-8 text for a regex to scan.
+      binary = File.read(path)
+      mark = "openssl-bindings="
+      start = binary.byte_index(mark) || fail("#{mark} is not in the binary")
+      compiled_for = binary.to_slice[start + mark.bytesize, 16].take_while { |byte| byte.chr.ascii_number? || byte.chr == '.' }
+      String.new(Slice.new(compiled_for.to_unsafe, compiled_for.size)).should eq(version)
     end
   end
 

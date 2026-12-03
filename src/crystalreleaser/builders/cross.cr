@@ -68,7 +68,44 @@ module Crystalreleaser
                env["HOME"]?.presence.try { |dir| File.join(dir, ".cache") } ||
                Dir.tempdir
         env["CRYSTAL_CACHE_DIR"] = File.join(base, "crystalreleaser", "crystal", "#{build.id}_#{platform.os}_#{platform.arch}")
+        # What the configuration sets stays ahead of the sysroot; only the
+        # value inherited from the machine goes behind it.
+        configured = ctx.config_env(build, platform)["PKG_CONFIG_PATH"]?
+        dirs = pkg_config_dirs(sysroot(build, platform, ctx), Builders.triple(platform.os, platform.arch, platform.static?))
+        unless dirs.empty?
+          path = [configured, dirs.join(Process::PATH_DELIMITER), configured ? nil : env["PKG_CONFIG_PATH"]?]
+          env["PKG_CONFIG_PATH"] = path.compact.reject(&.empty?).join(Process::PATH_DELIMITER)
+        end
         env
+      end
+
+      # Where a sysroot may keep its .pc files, in the order pkg-config is
+      # given them: Alpine and MSYS2 under lib, Debian and Ubuntu under the
+      # target's own folder, Fedora under lib64, FreeBSD under libdata.
+      def self.pkg_config_locations(triple : String) : Array(String)
+        ["lib/pkgconfig", "usr/lib/pkgconfig", "usr/lib/#{triple}/pkgconfig", "usr/lib64/pkgconfig",
+         "usr/local/lib/pkgconfig", "usr/share/pkgconfig", "usr/libdata/pkgconfig", "usr/local/libdata/pkgconfig"]
+      end
+
+      # The folders of the sysroot that hold .pc files, put first in
+      # PKG_CONFIG_PATH for the compilation. Empty when it has none.
+      #
+      # crystal picks the bindings of a C library from the version pkg-config
+      # gives (OpenSSL above all), and pkg-config answers for the build
+      # machine: a binary was compiled for the host's OpenSSL and linked to
+      # the sysroot's. PKG_CONFIG_PATH is searched before the default folders,
+      # so the sysroot answers for what it describes, and the host still
+      # answers for the rest, as it did: without any answer crystal assumes
+      # the oldest version of the library, which is worse.
+      #
+      # A folder that cannot be listed is skipped: linking only needs the
+      # libraries, and the build worked without it.
+      def pkg_config_dirs(sysroot : String, triple : String) : Array(String)
+        Cross.pkg_config_locations(triple).map { |dir| File.join(sysroot, dir) }.select do |dir|
+          Dir.exists?(dir) && Dir.children(dir).any?(&.ends_with?(".pc"))
+        rescue File::Error
+          false
+        end
       end
 
       # The object file crystal is told to write: <binary>.o, or <name>.obj
@@ -159,6 +196,9 @@ module Crystalreleaser
         output = Builders.output_path(ctx, build, platform)
         Dir.mkdir_p(File.dirname(output))
         env = ctx.build_env(build, platform)
+        if pkg_config_dirs(root, Builders.triple(platform.os, platform.arch, platform.static?)).empty?
+          ctx.logger.debug("#{label(build, platform)}: no .pc file in the sysroot, library versions are read from this machine's pkg-config")
+        end
 
         compile = compile_command(build, platform, ctx)
         ctx.logger.debug(compile.join(' '))

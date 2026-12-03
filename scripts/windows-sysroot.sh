@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the sysroots of the windows binaries of crystalreleaser:
 # sysroots/windows-amd64/lib and sysroots/windows-arm64/lib, the static
-# libraries the cross strategy links with zig (see .crystalreleaser.yml).
+# libraries the cross strategy links with zig (see .crystalreleaser.yml), and
+# their pkg-config files.
 #
 #   bash scripts/windows-sysroot.sh [output folder, default: sysroots]
 #
@@ -35,6 +36,10 @@ arm64 clangarm64 aarch64-windows-gnu ff28742649461c300f8817cc106252ad817aab9611f
 # Only what crystalreleaser links: a package also holds DLLs, import
 # libraries and tools, none of which belongs in a static build.
 LIBS="libgc.a libpcre2-8.a libssl.a libcrypto.a libz.a"
+# Their pkg-config files: crystal picks the bindings of a library, OpenSSL
+# above all, from the version pkg-config gives, and the cross builder has it
+# read the sysroot's .pc files before the build machine's.
+PCS="bdw-gc.pc libpcre2-8.pc libssl.pc libcrypto.pc openssl.pc zlib.pc"
 
 sha256() {
   if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
@@ -61,7 +66,7 @@ tar -xzf "$WORK/yaml.tar.gz" -C "$WORK"
 
 for arch in amd64 arm64; do
   root="$WORK/$arch"
-  mkdir -p "$root/extract" "$root/lib"
+  mkdir -p "$root/extract" "$root/lib/pkgconfig"
   while read -r pkg_arch repo target sha package; do
     [ "$pkg_arch" = "$arch" ] || continue
     fetch "$MSYS2/$repo/$package" "$sha" "$WORK/$package"
@@ -70,6 +75,9 @@ for arch in amd64 arm64; do
   done <<< "$PACKAGES"
   for lib in $LIBS; do
     cp "$root/extract/"*/lib/"$lib" "$root/lib/"
+  done
+  for pc in $PCS; do
+    cp "$root/extract/"*/lib/pkgconfig/"$pc" "$root/lib/pkgconfig/"
   done
 
   # libyaml: every source of src/, as its own build compiles them, into one .a.
@@ -84,5 +92,5 @@ for arch in amd64 arm64; do
   rm -rf "$OUT/windows-$arch"
   mkdir -p "$OUT/windows-$arch"
   mv "$root/lib" "$OUT/windows-$arch/lib"
-  echo "windows-sysroot: $OUT/windows-$arch/lib: $(cd "$OUT/windows-$arch/lib" && echo *)"
+  echo "windows-sysroot: $OUT/windows-$arch/lib: $(cd "$OUT/windows-$arch/lib" && echo *.a pkgconfig/*.pc)"
 done
